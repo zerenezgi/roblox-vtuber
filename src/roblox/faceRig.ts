@@ -55,6 +55,7 @@ interface StoredFaceDataV3 {
   leftIslandIds?: number[];
   rightIslandIds?: number[];
   mouthIslandIds?: number[];
+  overlayMouthPin?: FacePinPoint;
   intensity?: number;
   restNarrow?: number;
   blinkMinScale?: number;
@@ -222,6 +223,7 @@ export class ProceduralFaceRig {
   private readonly mode: FaceRigMode;
   private readonly username: string;
   private readonly onAnchorsChanged?: (anchors: FaceAnchors) => void;
+  private readonly overlayShellMesh: THREE.Mesh | null;
   private readonly headBox: THREE.Box3;
   private readonly headCenter: THREE.Vector3;
   private readonly headSize: THREE.Vector3;
@@ -235,6 +237,7 @@ export class ProceduralFaceRig {
   private readonly rightEyePivot = new THREE.Group();
   private readonly mouthPivot = new THREE.Group();
   private readonly debugWireframes: THREE.LineSegments[] = [];
+  private headFrontGrid: HeadFrontSurfaceGrid | null = null;
   private leftEyeSnap: SurfaceSnapGroup | null = null;
   private rightEyeSnap: SurfaceSnapGroup | null = null;
   private mouthSnap: SurfaceSnapGroup | null = null;
@@ -246,6 +249,27 @@ export class ProceduralFaceRig {
     source: 'default',
   };
   private mouthBaseZ = 0;
+
+  // --- Transparent overlay-shell mouth canvas (layered UGC heads) ---
+  private overlayClonedMats: Array<THREE.MeshPhongMaterial | THREE.MeshStandardMaterial> = [];
+  private overlayOrigMap: THREE.Texture | null = null;
+  private overlayOrigCanvas: HTMLCanvasElement | null = null;
+  private overlayOrigImageData: ImageData | null = null;
+  private overlayWorkCtx: CanvasRenderingContext2D | null = null;
+  private overlayCanvasTexture: THREE.CanvasTexture | null = null;
+  private overlayTexW = 0;
+  private overlayTexH = 0;
+  private overlayFlipY = true;
+  private readonly overlayFrontUvMin = new THREE.Vector2(0, 0);
+  private readonly overlayFrontUvMax = new THREE.Vector2(1, 1);
+  private overlayFrontUvRect: PixelRect | null = null;
+  private overlayMouthPin: FacePinPoint | null = null;
+  private overlayMouthBox: FeatureBox2D | null = null;
+  private overlayTextureReady = false;
+  private overlayInitTimer = 0;
+  private overlayInitElapsed = 0;
+  private overlayPendingDetect = false;
+  private overlayLastRenderSig = '';
 
   // --- 2D Canvas fallback state ---
   private readonly frontUvMin = new THREE.Vector2(0, 0);
@@ -303,11 +327,14 @@ export class ProceduralFaceRig {
   constructor(
     headMesh: THREE.Mesh,
     username: string,
-    onAnchorsChanged?: (anchors: FaceAnchors) => void
+    onAnchorsChanged?: (anchors: FaceAnchors) => void,
+    overlayShellMesh: THREE.Mesh | null = null
   ) {
     this.headMesh = headMesh;
     this.username = username;
     this.onAnchorsChanged = onAnchorsChanged;
+    this.overlayShellMesh =
+      overlayShellMesh && overlayShellMesh !== headMesh ? overlayShellMesh : null;
 
     const stored = readStoredData(username);
     if (stored) {
@@ -346,24 +373,44 @@ export class ProceduralFaceRig {
 
     const headBase = islands.length > 0 ? islands[0] : null;
     const isOverlayShell = headMesh.userData.isTransparentOverlayShell === true;
+    const previewFrontGrid = headBase
+      ? this.buildHeadFrontSurfaceGridForGeometry(
+          headBase.geometry,
+          headBase.center,
+          headBase.box
+        )
+      : null;
+
+    const isExposed = (isl: MeshIsland): boolean =>
+      headBase !== null &&
+      this.isIslandExposedOnFront(
+        isl,
+        previewFrontGrid,
+        headBase.center.y,
+        headBase.size.x,
+        headBase.size.y
+      );
+
     const frontCandidates = headBase
       ? islands.filter(
           (isl) =>
             isl.id >= 1 &&
             isl.center.z > headBase.center.z + headBase.size.z * 0.12 &&
             isl.size.x < headBase.size.x * 0.65 &&
-            isl.size.y < headBase.size.y * 0.65
+            isl.size.y < headBase.size.y * 0.65 &&
+            isExposed(isl)
         )
       : [];
 
+    const islandById = new Map(islands.map((isl) => [isl.id, isl]));
     const validSavedIds = (ids: number[] | undefined): number[] => {
       if (!Array.isArray(ids)) return [];
-      const availableIds = new Set(islands.slice(1).map((isl) => isl.id));
       const unique = new Set<number>();
       for (const id of ids) {
-        if (typeof id === 'number' && Number.isInteger(id) && availableIds.has(id)) {
-          unique.add(id);
-        }
+        if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) continue;
+        const isl = islandById.get(id);
+        if (!isl || !isExposed(isl)) continue;
+        unique.add(id);
       }
       return Array.from(unique);
     };
@@ -371,10 +418,23 @@ export class ProceduralFaceRig {
     const savedLeftPreview = validSavedIds(stored?.leftIslandIds);
     const savedRightPreview = validSavedIds(stored?.rightIslandIds);
     const savedMouthPreview = validSavedIds(stored?.mouthIslandIds);
+    let storedOverlayMouthPin: FacePinPoint | null = null;
+    if (this.overlayShellMesh && stored?.overlayMouthPin) {
+      this.overlayShellMesh.geometry.computeBoundingBox();
+      const overlayBox =
+        this.overlayShellMesh.geometry.boundingBox ?? headBase?.box ?? new THREE.Box3();
+      const overlaySize = overlayBox.getSize(new THREE.Vector3());
+      const overlayPad = Math.max(overlaySize.length() * 0.25, 0.2);
+      if (isValidPin(stored.overlayMouthPin, overlayBox, overlayPad)) {
+        storedOverlayMouthPin = stored.overlayMouthPin;
+      }
+    }
+
     const hasSavedIslands =
       savedLeftPreview.length > 0 &&
       savedRightPreview.length > 0 &&
-      savedMouthPreview.length > 0;
+      (savedMouthPreview.length > 0 ||
+        (this.overlayShellMesh !== null && storedOverlayMouthPin !== null));
 
     const autoClassified =
       headBase && !isOverlayShell && islands.length <= 18 && frontCandidates.length >= 2
@@ -396,6 +456,7 @@ export class ProceduralFaceRig {
       this.headBox = headBase.box.clone();
       this.headCenter = headBase.center.clone();
       this.headSize = headBase.size.clone();
+      this.headFrontGrid = previewFrontGrid;
 
       // Keep main HeadBase geometry untouched and dispose original combined copy
       this.headMesh.geometry = headBase.geometry;
@@ -444,11 +505,16 @@ export class ProceduralFaceRig {
       this.rebuildIslandPivots();
       this.anchors = this.buildAnchorsFromIslands(this.islandAssignment.source);
 
+      if (this.islandAssignment.mouthIds.length === 0 && this.overlayShellMesh) {
+        this.initOverlayMouth(storedOverlayMouthPin);
+      }
+
       console.log('[face-rig] mode: 3d-islands', {
         source: this.islandAssignment.source,
         leftIds: this.islandAssignment.leftIds,
         rightIds: this.islandAssignment.rightIds,
         mouthIds: this.islandAssignment.mouthIds,
+        overlayShellMouth: this.usesOverlayShellMouth(),
         staticIds: Array.from(this.islandMap.keys()).filter(
           (id) =>
             !this.islandAssignment.leftIds.includes(id) &&
@@ -637,8 +703,20 @@ export class ProceduralFaceRig {
   }
 
   private buildHeadFrontSurfaceGrid(regionBox: THREE.Box3): HeadFrontSurfaceGrid | null {
+    return this.buildHeadFrontSurfaceGridForGeometry(
+      this.headMesh.geometry,
+      this.headCenter,
+      regionBox
+    );
+  }
+
+  private buildHeadFrontSurfaceGridForGeometry(
+    geometry: THREE.BufferGeometry,
+    headCenter: THREE.Vector3,
+    regionBox: THREE.Box3
+  ): HeadFrontSurfaceGrid | null {
     if (regionBox.isEmpty()) return null;
-    const posAttr = this.headMesh.geometry.getAttribute('position');
+    const posAttr = geometry.getAttribute('position');
     if (!posAttr || posAttr.count < 3) return null;
 
     const regionSize = regionBox.getSize(new THREE.Vector3());
@@ -655,7 +733,7 @@ export class ProceduralFaceRig {
 
     const spanX = Math.max(maxX - minX, 1e-6);
     const spanY = Math.max(maxY - minY, 1e-6);
-    const index = this.headMesh.geometry.index;
+    const index = geometry.index;
     const triCount = Math.floor((index ? index.count : posAttr.count) / 3);
 
     for (let t = 0; t < triCount; t++) {
@@ -666,7 +744,7 @@ export class ProceduralFaceRig {
       const z0 = posAttr.getZ(i0);
       const z1 = posAttr.getZ(i1);
       const z2 = posAttr.getZ(i2);
-      if (Math.max(z0, z1, z2) <= this.headCenter.z) continue;
+      if (Math.max(z0, z1, z2) <= headCenter.z) continue;
 
       const x0 = posAttr.getX(i0);
       const y0 = posAttr.getY(i0);
@@ -722,6 +800,48 @@ export class ProceduralFaceRig {
     }
 
     return { minX, maxX, minY, maxY, cols, rows, grid };
+  }
+
+  private isIslandExposedOnFront(
+    isl: MeshIsland,
+    frontGrid: HeadFrontSurfaceGrid | null,
+    headBaseCenterY: number,
+    headBaseSizeX: number,
+    headBaseSizeY: number
+  ): boolean {
+    // Reject oversized lower internal cavities (e.g. buried throat/mouth box inside UGC heads)
+    if (
+      isl.size.x > headBaseSizeX * 0.52 &&
+      isl.size.y > headBaseSizeY * 0.28 &&
+      isl.center.y < headBaseCenterY
+    ) {
+      return false;
+    }
+
+    if (frontGrid) {
+      const surfZ = this.sampleHeadFrontZ(frontGrid, isl.center.x, isl.center.y);
+      if (Number.isFinite(surfZ) && isl.box.max.z < surfZ - 0.008) {
+        return false;
+      }
+      if (!Number.isFinite(surfZ)) {
+        const samples: Array<[number, number]> = [
+          [isl.box.min.x + isl.size.x * 0.25, isl.center.y],
+          [isl.box.max.x - isl.size.x * 0.25, isl.center.y],
+          [isl.center.x, isl.box.min.y + isl.size.y * 0.25],
+          [isl.center.x, isl.box.max.y - isl.size.y * 0.25],
+        ];
+        let maxSurf = -Infinity;
+        for (const [sx, sy] of samples) {
+          const sz = this.sampleHeadFrontZ(frontGrid, sx, sy);
+          if (Number.isFinite(sz) && sz > maxSurf) maxSurf = sz;
+        }
+        if (maxSurf > -Infinity && isl.box.max.z < maxSurf - 0.008) {
+          return false;
+        }
+      }
+    }
+
+    return true;
   }
 
   private sampleHeadFrontZ(
@@ -814,23 +934,26 @@ export class ProceduralFaceRig {
         let nx = ox;
         let nz = oz;
 
-        if (Number.isFinite(sNew)) {
-          if (Number.isFinite(sOrig)) {
-            nz = Math.max(oz + (sNew - sOrig), sNew + minClearance);
-          } else {
-            nz = Math.max(oz, sNew + minClearance);
+        const originallyExposed = !Number.isFinite(sOrig) || oz >= sOrig - 0.012;
+        if (originallyExposed) {
+          if (Number.isFinite(sNew)) {
+            if (Number.isFinite(sOrig)) {
+              nz = Math.max(oz + (sNew - sOrig), sNew + minClearance);
+            } else {
+              nz = Math.max(oz, sNew + minClearance);
+            }
+          } else if (outwardNudge) {
+            nz = oz + minClearance * blinkAmount;
           }
-        } else if (outwardNudge) {
-          nz = oz + minClearance * blinkAmount;
-        }
 
-        if (extraOut > 0) {
-          const rx = ox - headCx;
-          const ry = ny - headCy;
-          const rz = Math.max(nz - headCz, 0.05);
-          const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
-          nx = ox + (rx / rLen) * extraOut;
-          nz = nz + (rz / rLen) * extraOut;
+          if (extraOut > 0) {
+            const rx = ox - headCx;
+            const ry = ny - headCy;
+            const rz = Math.max(nz - headCz, 0.05);
+            const rLen = Math.sqrt(rx * rx + ry * ry + rz * rz) || 1;
+            nx = ox + (rx / rLen) * extraOut;
+            nz = nz + (rz / rLen) * extraOut;
+          }
         }
 
         arr[base] = nx;
@@ -1126,14 +1249,38 @@ export class ProceduralFaceRig {
     return this.mode;
   }
 
+  public usesOverlayShellMouth(): boolean {
+    return (
+      this.mode === '3d-islands' &&
+      this.islandAssignment.mouthIds.length === 0 &&
+      this.overlayShellMesh !== null
+    );
+  }
+
+  public getOverlayShellMesh(): THREE.Mesh | null {
+    return this.overlayShellMesh;
+  }
+
   public pickIslandFromHit(
     localPoint: Vec3Tuple,
     hitObject: THREE.Object3D
   ): number | null {
     if (this.mode !== '3d-islands') return null;
+    const isExposed = (isl: MeshIsland) =>
+      this.isIslandExposedOnFront(
+        isl,
+        this.headFrontGrid,
+        this.headCenter.y,
+        this.headSize.x,
+        this.headSize.y
+      );
+
     const directId = hitObject.userData.islandId;
-    if (typeof directId === 'number' && directId >= 1 && this.islandMap.has(directId)) {
-      return directId;
+    if (typeof directId === 'number' && directId >= 1) {
+      const directIsl = this.islandMap.get(directId);
+      if (directIsl && isExposed(directIsl)) {
+        return directId;
+      }
     }
 
     const pt = new THREE.Vector3(localPoint.x, localPoint.y, localPoint.z);
@@ -1142,6 +1289,7 @@ export class ProceduralFaceRig {
     let bestDist = snapRadius;
 
     for (const isl of this.islandMap.values()) {
+      if (!isExposed(isl)) continue;
       const dist = isl.box.distanceToPoint(pt);
       if (dist <= bestDist) {
         bestDist = dist;
@@ -1173,6 +1321,17 @@ export class ProceduralFaceRig {
     const selected: number[] = [];
     for (const isl of this.islandMap.values()) {
       if (isl.id < 1 || isl.center.z <= minFrontZ) continue;
+      if (
+        !this.isIslandExposedOnFront(
+          isl,
+          this.headFrontGrid,
+          this.headCenter.y,
+          this.headSize.x,
+          this.headSize.y
+        )
+      ) {
+        continue;
+      }
       const cProj = projectLocal(isl.center.x, isl.center.y, isl.center.z);
       const centerInside =
         cProj.sx >= screenBox.minX &&
@@ -1261,7 +1420,72 @@ export class ProceduralFaceRig {
       source: 'saved',
     };
 
+    if (cleanMouth.length > 0) {
+      this.overlayMouthPin = null;
+      this.restoreOverlayMouthNeutral();
+    }
+
     this.rebuildIslandPivots();
+    this.anchors = this.buildAnchorsFromIslands('saved');
+    if (persist) {
+      this.persistState();
+    }
+    this.onAnchorsChanged?.(this.getAnchors()!);
+    return this.getAnchors()!;
+  }
+
+  public setPinnedIslandsAndOverlayMouth(
+    leftIds: number[],
+    rightIds: number[],
+    mouthPin: FacePinPoint,
+    persist = true
+  ): FaceAnchors {
+    if (this.mode !== '3d-islands') {
+      return this.getAnchors() ?? this.buildAnchorsFromIslands('default');
+    }
+
+    const valid = (ids: number[]) =>
+      Array.from(new Set(ids.filter((id) => this.islandMap.has(id))));
+
+    let cleanLeft = valid(leftIds);
+    let cleanRight = valid(rightIds);
+    if (
+      cleanLeft.length > 0 &&
+      cleanRight.length > 0 &&
+      combinedCenterX(cleanLeft, this.islandMap) >
+        combinedCenterX(cleanRight, this.islandMap)
+    ) {
+      const tmp = cleanLeft;
+      cleanLeft = cleanRight;
+      cleanRight = tmp;
+    }
+
+    this.islandAssignment = {
+      leftIds: cleanLeft,
+      rightIds: cleanRight,
+      mouthIds: [],
+      source: 'saved',
+    };
+
+    this.rebuildIslandPivots();
+
+    const clonedPin: FacePinPoint = {
+      point: { ...mouthPin.point },
+      uv: { ...mouthPin.uv },
+      ...(mouthPin.uvRect ? { uvRect: { ...mouthPin.uvRect } } : {}),
+    };
+    this.overlayMouthPin = clonedPin;
+    this.overlayPendingDetect = false;
+
+    if (this.overlayShellMesh) {
+      if (!this.overlayOrigMap) {
+        this.initOverlayMouth(clonedPin);
+      } else if (this.overlayTextureReady) {
+        this.overlayMouthBox = this.buildOverlayMouthBoxFromPin(clonedPin);
+        this.overlayLastRenderSig = '';
+      }
+    }
+
     this.anchors = this.buildAnchorsFromIslands('saved');
     if (persist) {
       this.persistState();
@@ -1290,7 +1514,14 @@ export class ProceduralFaceRig {
       rightIds: number[];
       mouthIds: number[];
     };
+    overlayMouthPin?: FacePinPoint;
   } {
+    const clonePin = (p: FacePinPoint): FacePinPoint => ({
+      point: { ...p.point },
+      uv: { ...p.uv },
+      ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
+    });
+
     if (this.mode === '3d-islands') {
       return {
         mode: '3d-islands',
@@ -1299,15 +1530,13 @@ export class ProceduralFaceRig {
           rightIds: [...this.islandAssignment.rightIds],
           mouthIds: [...this.islandAssignment.mouthIds],
         },
+        ...(this.overlayMouthPin
+          ? { overlayMouthPin: clonePin(this.overlayMouthPin) }
+          : {}),
       };
     }
 
     if (this.anchors && this.anchors.source === 'saved') {
-      const clonePin = (p: FacePinPoint): FacePinPoint => ({
-        point: { ...p.point },
-        uv: { ...p.uv },
-        ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
-      });
       return {
         mode: '2d-canvas',
         pins: {
@@ -1364,6 +1593,11 @@ export class ProceduralFaceRig {
         data.leftIslandIds = [...this.islandAssignment.leftIds];
         data.rightIslandIds = [...this.islandAssignment.rightIds];
         data.mouthIslandIds = [...this.islandAssignment.mouthIds];
+        if (this.overlayMouthPin && this.islandAssignment.mouthIds.length === 0) {
+          data.overlayMouthPin = this.overlayMouthPin;
+        } else {
+          delete data.overlayMouthPin;
+        }
       }
     } else if (this.anchors && this.anchors.source === 'saved') {
       data.leftEye = this.anchors.leftEye;
@@ -1385,6 +1619,7 @@ export class ProceduralFaceRig {
     this.restoreSurfaceSnapGroup(this.leftEyeSnap);
     this.restoreSurfaceSnapGroup(this.rightEyeSnap);
     this.restoreSurfaceSnapGroup(this.mouthSnap);
+    this.restoreOverlayMouthNeutral();
   }
 
   public setEnabled(enabled: boolean): void {
@@ -1635,18 +1870,525 @@ export class ProceduralFaceRig {
     return true;
   }
 
+  private initOverlayMouth(storedPin: FacePinPoint | null): void {
+    if (!this.overlayShellMesh || this.overlayOrigMap) return;
+
+    const mesh = this.overlayShellMesh;
+    const posAttr = mesh.geometry.getAttribute('position');
+    const normAttr = mesh.geometry.getAttribute('normal');
+    const uvAttr = mesh.geometry.getAttribute('uv');
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    let frontCount = 0;
+
+    if (posAttr && normAttr && uvAttr) {
+      for (let i = 0; i < posAttr.count; i++) {
+        if (normAttr.getZ(i) > 0.3 && posAttr.getZ(i) > this.headCenter.z) {
+          const u = uvAttr.getX(i);
+          const v = uvAttr.getY(i);
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          frontCount++;
+        }
+      }
+    }
+
+    if (frontCount < 6 && uvAttr && uvAttr.count > 0) {
+      minU = Infinity;
+      maxU = -Infinity;
+      minV = Infinity;
+      maxV = -Infinity;
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+    }
+
+    if (Number.isFinite(minU) && maxU > minU && maxV > minV) {
+      this.overlayFrontUvMin.set(minU, minV);
+      this.overlayFrontUvMax.set(maxU, maxV);
+    }
+
+    const isArray = Array.isArray(mesh.material);
+    const rawList: THREE.Material[] = Array.isArray(mesh.material)
+      ? mesh.material
+      : [mesh.material];
+    const newList: THREE.Material[] = [];
+
+    for (const rawMat of rawList) {
+      if (
+        rawMat instanceof THREE.MeshPhongMaterial ||
+        rawMat instanceof THREE.MeshStandardMaterial
+      ) {
+        const cloned = rawMat.clone();
+        cloned.transparent = true;
+        cloned.depthWrite = false;
+        cloned.alphaTest = 0.01;
+        this.overlayClonedMats.push(cloned);
+        if (!this.overlayOrigMap && rawMat.map) {
+          this.overlayOrigMap = rawMat.map;
+          this.overlayFlipY = rawMat.map.flipY;
+        }
+        newList.push(cloned);
+      } else {
+        newList.push(rawMat);
+      }
+    }
+
+    mesh.material = isArray ? newList : newList[0];
+    this.overlayMouthPin = storedPin;
+    this.overlayPendingDetect = storedPin === null;
+    this.overlayInitElapsed = 0;
+    this.overlayInitTimer = 0.15;
+  }
+
+  private overlayUvToPx(uv: UvTuple): { px: number; py: number } {
+    const px = Math.min(
+      this.overlayTexW - 1,
+      Math.max(0, Math.round(uv.u * (this.overlayTexW - 1)))
+    );
+    const vMapped = this.overlayFlipY ? 1 - uv.v : uv.v;
+    const py = Math.min(
+      this.overlayTexH - 1,
+      Math.max(0, Math.round(vMapped * (this.overlayTexH - 1)))
+    );
+    return { px, py };
+  }
+
+  private initOverlayCanvasTexture(): boolean {
+    if (
+      this.overlayClonedMats.length === 0 ||
+      !this.overlayOrigMap ||
+      !this.overlayOrigMap.image
+    ) {
+      return false;
+    }
+
+    const img = this.overlayOrigMap.image as
+      | HTMLImageElement
+      | HTMLCanvasElement
+      | ImageBitmap;
+    if (img instanceof HTMLImageElement && (!img.complete || img.naturalWidth === 0)) {
+      return false;
+    }
+
+    const w = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+    const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+    if (w <= 0 || h <= 0) return false;
+
+    const origCanvas = document.createElement('canvas');
+    origCanvas.width = w;
+    origCanvas.height = h;
+    const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
+    if (!origCtx) return false;
+
+    origCtx.clearRect(0, 0, w, h);
+    try {
+      origCtx.drawImage(img, 0, 0, w, h);
+    } catch (err) {
+      console.warn('[face-rig] Failed to draw overlay map:', err);
+      return false;
+    }
+
+    let origImageData: ImageData;
+    try {
+      origImageData = origCtx.getImageData(0, 0, w, h);
+    } catch (err) {
+      console.warn('[face-rig] Failed to read overlay pixels:', err);
+      return false;
+    }
+
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = w;
+    workCanvas.height = h;
+    const workCtx = workCanvas.getContext('2d');
+    if (!workCtx) return false;
+    workCtx.clearRect(0, 0, w, h);
+    workCtx.drawImage(origCanvas, 0, 0);
+
+    const tex = new THREE.CanvasTexture(workCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = this.overlayFlipY;
+    tex.wrapS = this.overlayOrigMap.wrapS;
+    tex.wrapT = this.overlayOrigMap.wrapT;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+
+    for (const mat of this.overlayClonedMats) {
+      mat.map = tex;
+      mat.transparent = true;
+      mat.depthWrite = false;
+      mat.alphaTest = 0.01;
+      mat.needsUpdate = true;
+    }
+
+    this.overlayOrigCanvas = origCanvas;
+    this.overlayOrigImageData = origImageData;
+    this.overlayWorkCtx = workCtx;
+    this.overlayCanvasTexture = tex;
+    this.overlayTexW = w;
+    this.overlayTexH = h;
+
+    const p1 = this.overlayUvToPx({
+      u: this.overlayFrontUvMin.x,
+      v: this.overlayFrontUvMin.y,
+    });
+    const p2 = this.overlayUvToPx({
+      u: this.overlayFrontUvMax.x,
+      v: this.overlayFrontUvMax.y,
+    });
+    const minX = Math.max(0, Math.min(p1.px, p2.px));
+    const maxX = Math.min(w - 1, Math.max(p1.px, p2.px));
+    const minY = Math.max(0, Math.min(p1.py, p2.py));
+    const maxY = Math.min(h - 1, Math.max(p1.py, p2.py));
+    this.overlayFrontUvRect = {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      w: Math.max(1, maxX - minX + 1),
+      h: Math.max(1, maxY - minY + 1),
+    };
+    this.overlayTextureReady = true;
+    return true;
+  }
+
+  private detectOverlayMouthBox(seedPin?: FacePinPoint): FeatureBox2D | null {
+    if (!this.overlayOrigImageData || !this.overlayFrontUvRect || !this.overlayShellMesh) {
+      return null;
+    }
+
+    const rect = this.overlayFrontUvRect;
+    const data = this.overlayOrigImageData.data;
+    const texW = this.overlayTexW;
+    const orient = this.computeLocalUvOrientationForMesh(
+      this.overlayShellMesh,
+      seedPin ? seedPin.point : this.headCenter,
+      this.headCenter,
+      this.headSize,
+      this.overlayTexW,
+      this.overlayTexH,
+      this.overlayFlipY
+    );
+    const upIsTop = orient.axis === 'y' && orient.upSign < 0;
+
+    let minX = rect.minX + Math.floor(rect.w * 0.28);
+    let maxX = rect.minX + Math.floor(rect.w * 0.72);
+    let minY = upIsTop
+      ? rect.minY + Math.floor(rect.h * 0.52)
+      : rect.minY + Math.floor(rect.h * 0.06);
+    let maxY = upIsTop
+      ? rect.minY + Math.floor(rect.h * 0.94)
+      : rect.minY + Math.floor(rect.h * 0.48);
+
+    let targetX = Math.floor((minX + maxX) * 0.5);
+    let targetY = upIsTop
+      ? rect.minY + Math.floor(rect.h * 0.7)
+      : rect.minY + Math.floor(rect.h * 0.3);
+
+    if (seedPin) {
+      const pt = this.overlayUvToPx(seedPin.uv);
+      targetX = pt.px;
+      targetY = pt.py;
+      const winHalfX = Math.max(10, Math.round(rect.w * 0.18));
+      const winHalfY = Math.max(10, Math.round(rect.h * 0.16));
+      minX = Math.max(rect.minX, pt.px - winHalfX);
+      maxX = Math.min(rect.maxX, pt.px + winHalfX);
+      minY = Math.max(rect.minY, pt.py - winHalfY);
+      maxY = Math.min(rect.maxY, pt.py + winHalfY);
+    }
+
+    const isOpaqueLip = (x: number, y: number): boolean =>
+      data[(y * texW + x) * 4 + 3] > 40;
+
+    const boxW = Math.max(1, maxX - minX + 1);
+    const boxH = Math.max(1, maxY - minY + 1);
+    const visited = new Uint8Array(boxW * boxH);
+    const bridge = Math.max(1, Math.min(3, Math.round(Math.min(rect.w, rect.h) * 0.015)));
+
+    let bestScore = -Infinity;
+    let bestBounds: { minX: number; maxX: number; minY: number; maxY: number } | null =
+      null;
+
+    for (let y = minY; y <= maxY; y++) {
+      for (let x = minX; x <= maxX; x++) {
+        const vIdx = (y - minY) * boxW + (x - minX);
+        if (visited[vIdx] || !isOpaqueLip(x, y)) continue;
+
+        const qx: number[] = [x];
+        const qy: number[] = [y];
+        visited[vIdx] = 1;
+        let bMinX = x;
+        let bMaxX = x;
+        let bMinY = y;
+        let bMaxY = y;
+        let sumX = 0;
+        let sumY = 0;
+        let head = 0;
+
+        while (head < qx.length) {
+          const cx = qx[head];
+          const cy = qy[head];
+          head++;
+          sumX += cx;
+          sumY += cy;
+          if (cx < bMinX) bMinX = cx;
+          if (cx > bMaxX) bMaxX = cx;
+          if (cy < bMinY) bMinY = cy;
+          if (cy > bMaxY) bMaxY = cy;
+
+          for (let oy = -bridge; oy <= bridge; oy++) {
+            const ny = cy + oy;
+            if (ny < minY || ny > maxY) continue;
+            for (let ox = -bridge; ox <= bridge; ox++) {
+              const nx = cx + ox;
+              if (nx < minX || nx > maxX) continue;
+              const nIdx = (ny - minY) * boxW + (nx - minX);
+              if (visited[nIdx] || !isOpaqueLip(nx, ny)) continue;
+              visited[nIdx] = 1;
+              qx.push(nx);
+              qy.push(ny);
+            }
+          }
+        }
+
+        if (qx.length < 10) continue;
+        const cX = sumX / qx.length;
+        const cY = sumY / qx.length;
+        const distNorm = Math.hypot(
+          (cX - targetX) / Math.max(boxW, 1),
+          (cY - targetY) / Math.max(boxH, 1)
+        );
+        const score = qx.length - distNorm * boxW * boxH * 0.12;
+        if (score > bestScore) {
+          bestScore = score;
+          bestBounds = { minX: bMinX, maxX: bMaxX, minY: bMinY, maxY: bMaxY };
+        }
+      }
+    }
+
+    if (!bestBounds) return null;
+    const pad = Math.max(2, Math.round(Math.min(rect.w, rect.h) * 0.015));
+    const x0 = Math.max(rect.minX, bestBounds.minX - pad);
+    const y0 = Math.max(rect.minY, bestBounds.minY - pad);
+    const x1 = Math.min(rect.maxX, bestBounds.maxX + pad);
+    const y1 = Math.min(rect.maxY, bestBounds.maxY + pad);
+
+    return {
+      x: x0,
+      y: y0,
+      w: Math.max(2, x1 - x0 + 1),
+      h: Math.max(2, y1 - y0 + 1),
+      ...orient,
+    };
+  }
+
+  private buildOverlayMouthBoxFromPin(pin: FacePinPoint): FeatureBox2D | null {
+    if (!this.overlayShellMesh || this.overlayTexW <= 0 || this.overlayTexH <= 0) {
+      return null;
+    }
+    if (pin.uvRect) {
+      const p1 = this.overlayUvToPx({ u: pin.uvRect.minU, v: pin.uvRect.minV });
+      const p2 = this.overlayUvToPx({ u: pin.uvRect.maxU, v: pin.uvRect.maxV });
+      const x0 = Math.max(0, Math.min(this.overlayTexW - 2, Math.min(p1.px, p2.px)));
+      const y0 = Math.max(0, Math.min(this.overlayTexH - 2, Math.min(p1.py, p2.py)));
+      const x1 = Math.max(
+        x0 + 1,
+        Math.min(this.overlayTexW - 1, Math.max(p1.px, p2.px))
+      );
+      const y1 = Math.max(
+        y0 + 1,
+        Math.min(this.overlayTexH - 1, Math.max(p1.py, p2.py))
+      );
+      const orient = this.computeLocalUvOrientationForMesh(
+        this.overlayShellMesh,
+        pin.point,
+        this.headCenter,
+        this.headSize,
+        this.overlayTexW,
+        this.overlayTexH,
+        this.overlayFlipY
+      );
+      return {
+        x: x0,
+        y: y0,
+        w: Math.max(2, x1 - x0 + 1),
+        h: Math.max(2, y1 - y0 + 1),
+        ...orient,
+      };
+    }
+
+    return this.detectOverlayMouthBox(pin);
+  }
+
+  private ensureOverlayReady(clampedDt: number): boolean {
+    if (!this.usesOverlayShellMouth()) return true;
+    if (!this.overlayOrigMap) {
+      this.initOverlayMouth(this.overlayMouthPin);
+      if (!this.overlayOrigMap) return true;
+    }
+
+    if (!this.overlayTextureReady) {
+      this.overlayInitElapsed += clampedDt;
+      this.overlayInitTimer += clampedDt;
+      if (this.overlayInitTimer >= 0.15) {
+        this.overlayInitTimer = 0;
+        const ok = this.initOverlayCanvasTexture();
+        if (ok) {
+          if (this.overlayMouthPin) {
+            this.overlayMouthBox = this.buildOverlayMouthBoxFromPin(this.overlayMouthPin);
+          } else {
+            this.overlayMouthBox = this.detectOverlayMouthBox();
+          }
+          this.overlayPendingDetect = false;
+          this.overlayLastRenderSig = '';
+          console.log('[face-rig] overlay-shell-mouth:', {
+            ready: true,
+            size: [this.overlayTexW, this.overlayTexH],
+            frontUvRect: this.overlayFrontUvRect,
+            box: this.overlayMouthBox,
+            pinned: this.overlayMouthPin !== null,
+          });
+        } else if (this.overlayInitElapsed >= 6.0) {
+          this.overlayPendingDetect = false;
+        }
+      }
+      return false;
+    }
+
+    if (this.overlayPendingDetect && !this.pausedForPinning) {
+      this.overlayMouthBox = this.overlayMouthPin
+        ? this.buildOverlayMouthBoxFromPin(this.overlayMouthPin)
+        : this.detectOverlayMouthBox();
+      this.overlayPendingDetect = false;
+      this.overlayLastRenderSig = '';
+    }
+    return true;
+  }
+
+  private restoreOverlayMouthNeutral(): void {
+    if (
+      !this.overlayTextureReady ||
+      !this.overlayWorkCtx ||
+      !this.overlayOrigCanvas ||
+      !this.overlayCanvasTexture
+    ) {
+      return;
+    }
+    if (this.overlayLastRenderSig === '1.000') return;
+    this.overlayLastRenderSig = '1.000';
+    this.overlayWorkCtx.clearRect(0, 0, this.overlayTexW, this.overlayTexH);
+    this.overlayWorkCtx.drawImage(this.overlayOrigCanvas, 0, 0);
+    this.overlayCanvasTexture.needsUpdate = true;
+  }
+
+  private renderOverlayMouthCanvas(mouthScale: number): void {
+    if (
+      !this.overlayTextureReady ||
+      !this.overlayWorkCtx ||
+      !this.overlayOrigCanvas ||
+      !this.overlayCanvasTexture ||
+      !this.overlayMouthBox
+    ) {
+      return;
+    }
+
+    const sig = mouthScale.toFixed(3);
+    if (sig === this.overlayLastRenderSig) return;
+    this.overlayLastRenderSig = sig;
+
+    const ctx = this.overlayWorkCtx;
+    const orig = this.overlayOrigCanvas;
+    const box = this.overlayMouthBox;
+
+    const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.4) : 0) + 4;
+    const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.4) : 0) + 4;
+    const rx = Math.max(0, box.x - padX);
+    const ry = Math.max(0, box.y - padY);
+    const rw = Math.min(this.overlayTexW - rx, box.w + padX * 2);
+    const rh = Math.min(this.overlayTexH - ry, box.h + padY * 2);
+
+    // Clear with full alpha transparency before redrawing (never paints black/opaque patches)
+    ctx.clearRect(rx, ry, rw, rh);
+    ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
+
+    if (Math.abs(mouthScale - 1.0) >= 0.002) {
+      ctx.clearRect(box.x, box.y, box.w, box.h);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = 'high';
+      if (box.axis === 'y') {
+        const dstH = Math.max(1, box.h * mouthScale);
+        const dstY = box.y + box.h * 0.5 - dstH * 0.5;
+        ctx.drawImage(orig, box.x, box.y, box.w, box.h, box.x, dstY, box.w, dstH);
+      } else {
+        const dstW = Math.max(1, box.w * mouthScale);
+        const dstX = box.x + box.w * 0.5 - dstW * 0.5;
+        ctx.drawImage(orig, box.x, box.y, box.w, box.h, dstX, box.y, dstW, box.h);
+      }
+    }
+
+    this.overlayCanvasTexture.needsUpdate = true;
+  }
+
+  private disposeOverlayMouth(): void {
+    this.restoreOverlayMouthNeutral();
+    if (this.overlayCanvasTexture) {
+      this.overlayCanvasTexture.dispose();
+      this.overlayCanvasTexture = null;
+    }
+    for (const mat of this.overlayClonedMats) {
+      mat.dispose();
+    }
+    this.overlayClonedMats = [];
+    this.overlayOrigCanvas = null;
+    this.overlayOrigImageData = null;
+    this.overlayWorkCtx = null;
+    this.overlayTextureReady = false;
+  }
+
   private computeLocalUvOrientation(anchorPt: Vec3Tuple): {
     axis: 'y' | 'x';
     upSign: -1 | 1;
   } {
-    const pos = this.headMesh.geometry.getAttribute('position');
-    const uv = this.headMesh.geometry.getAttribute('uv');
-    const defaultUpSign: -1 | 1 = this.flipY ? -1 : 1;
+    return this.computeLocalUvOrientationForMesh(
+      this.headMesh,
+      anchorPt,
+      this.headCenter,
+      this.headSize,
+      this.texW,
+      this.texH,
+      this.flipY
+    );
+  }
+
+  private computeLocalUvOrientationForMesh(
+    mesh: THREE.Mesh,
+    anchorPt: Vec3Tuple,
+    headCenter: THREE.Vector3,
+    headSize: THREE.Vector3,
+    texW: number,
+    texH: number,
+    flipY: boolean
+  ): {
+    axis: 'y' | 'x';
+    upSign: -1 | 1;
+  } {
+    const pos = mesh.geometry.getAttribute('position');
+    const uv = mesh.geometry.getAttribute('uv');
+    const defaultUpSign: -1 | 1 = flipY ? -1 : 1;
     if (!pos || !uv) return { axis: 'y', upSign: defaultUpSign };
 
-    const index = this.headMesh.geometry.index;
+    const index = mesh.geometry.index;
     const triCount = Math.floor((index ? index.count : pos.count) / 3);
-    const radius = Math.max(this.headSize.x * 0.2, 0.14);
+    const radius = Math.max(headSize.x * 0.2, 0.14);
     const anchorVec = new THREE.Vector3(anchorPt.x, anchorPt.y, anchorPt.z);
 
     const v0 = new THREE.Vector3();
@@ -1673,7 +2415,7 @@ export class ProceduralFaceRig {
       v2.fromBufferAttribute(pos, i2);
 
       triC.copy(v0).add(v1).add(v2).multiplyScalar(1 / 3);
-      if (triC.z <= this.headCenter.z) continue;
+      if (triC.z <= headCenter.z) continue;
 
       const d = triC.distanceTo(anchorVec);
       if (d > radius) continue;
@@ -1714,8 +2456,8 @@ export class ProceduralFaceRig {
     if (sumW < 1e-6) return { axis: 'y', upSign: defaultUpSign };
     const du = sumUx / sumW;
     const dv = sumUy / sumW;
-    const dCanvasX = du * this.texW;
-    const dCanvasY = (this.flipY ? -dv : dv) * this.texH;
+    const dCanvasX = du * texW;
+    const dCanvasY = (flipY ? -dv : dv) * texH;
 
     if (Math.abs(dCanvasX) > Math.abs(dCanvasY) * 1.2) {
       return { axis: 'x', upSign: dCanvasX >= 0 ? 1 : -1 };
@@ -2454,7 +3196,11 @@ export class ProceduralFaceRig {
       this.mouthPivot.position.z = this.mouthBaseZ;
       this.applySurfaceSnapScale(this.leftEyeSnap, leftScale, EYE_MIN_CLEARANCE, true);
       this.applySurfaceSnapScale(this.rightEyeSnap, rightScale, EYE_MIN_CLEARANCE, true);
-      this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+      if (this.mouthSnap) {
+        this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+      } else if (this.usesOverlayShellMouth()) {
+        this.renderOverlayMouthCanvas(mouthScale);
+      }
     } else {
       this.renderCanvas(leftScale, rightScale, mouthScale, drawDebug);
     }
@@ -2466,6 +3212,9 @@ export class ProceduralFaceRig {
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     if (!this.ensure2DReady(clampedDt)) return;
+    if (this.usesOverlayShellMouth()) {
+      this.ensureOverlayReady(clampedDt);
+    }
 
     if (!this.enabled) {
       if (this.mode === '3d-islands') {
@@ -2495,6 +3244,9 @@ export class ProceduralFaceRig {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
     if (!this.ensure2DReady(clampedDt)) return;
+    if (this.usesOverlayShellMouth()) {
+      this.ensureOverlayReady(clampedDt);
+    }
 
     if (!this.enabled || this.pausedForPinning) {
       if (this.mode === '3d-islands') {
@@ -2592,6 +3344,7 @@ export class ProceduralFaceRig {
     if (this.mode === '3d-islands') {
       this.clearDebugWireframes();
       this.resetIslandPivotsNeutral();
+      this.disposeOverlayMouth();
       this.disposeFeatureClonedMaterials();
       this.leftEyeSnap = null;
       this.rightEyeSnap = null;

@@ -148,12 +148,21 @@ function runOverlayMode(): void {
       activeFaceRig.setBlinkMinScale(state.faceRigSettings.blinkMinScale, false);
 
       if (activeFaceRig.getMode() === '3d-islands' && state.faceIslands) {
-        activeFaceRig.setPinnedIslands(
-          state.faceIslands.leftIds,
-          state.faceIslands.rightIds,
-          state.faceIslands.mouthIds,
-          false
-        );
+        if (state.overlayMouthPin && state.faceIslands.mouthIds.length === 0) {
+          activeFaceRig.setPinnedIslandsAndOverlayMouth(
+            state.faceIslands.leftIds,
+            state.faceIslands.rightIds,
+            state.overlayMouthPin,
+            false
+          );
+        } else {
+          activeFaceRig.setPinnedIslands(
+            state.faceIslands.leftIds,
+            state.faceIslands.rightIds,
+            state.faceIslands.mouthIds,
+            false
+          );
+        }
       } else if (activeFaceRig.getMode() === '2d-canvas' && state.facePins) {
         activeFaceRig.setPinnedAnchors(
           state.facePins.leftEye,
@@ -198,7 +207,12 @@ function runOverlayMode(): void {
 
       const headAnchor = result.rig.getHeadSurfaceAnchor();
       if (headAnchor.headMesh) {
-        activeFaceRig = new ProceduralFaceRig(headAnchor.headMesh, result.user.name);
+        activeFaceRig = new ProceduralFaceRig(
+          headAnchor.headMesh,
+          result.user.name,
+          undefined,
+          headAnchor.overlayShellMesh
+        );
       }
 
       if (synced) {
@@ -1169,6 +1183,7 @@ function runControlMode(): void {
       faceMode: faceSync?.mode,
       facePins: faceSync?.pins,
       faceIslands: faceSync?.islands,
+      overlayMouthPin: faceSync?.overlayMouthPin,
       camera: viewer.getCameraPose(),
     };
   }
@@ -1503,8 +1518,112 @@ function runControlMode(): void {
     syncUvPreviewVisibility();
 
     const headMesh = activeFaceRig.headMesh;
+    const overlayShellMesh = activeFaceRig.usesOverlayShellMouth()
+      ? activeFaceRig.getOverlayShellMesh()
+      : null;
     activeFaceRig.clearPinMarkers();
     syncPinStepUI();
+
+    const finishOverlayMouthPin = (mouthPin: FacePinPoint, markerPt: { x: number; y: number; z: number }): void => {
+      if (!activeFaceRig || !activeRig) return;
+      collectedPins.mouth = { point: markerPt, uv: mouthPin.uv };
+      activeFaceRig.showPinMarkers({
+        leftEye: collectedPins.leftEye?.point,
+        rightEye: collectedPins.rightEye?.point,
+        mouth: collectedPins.mouth?.point,
+      });
+      const rigRef = activeFaceRig;
+      const saved = rigRef.setPinnedIslandsAndOverlayMouth(
+        collectedIslandIds.leftEye!,
+        collectedIslandIds.rightEye!,
+        mouthPin
+      );
+      updateFaceSourcePill(saved.source);
+      activePinStep = 0;
+      collectedPins = {};
+      collectedIslandIds = {};
+      pinGuide.hidden = true;
+      pinFaceBtn.classList.remove('btn-active');
+      viewer.setRegionPickTarget(null);
+      rigRef.setPinningPaused(false);
+      activeRig.setHeadAccessoriesHidden(false);
+      syncUvPreviewVisibility();
+      pushSyncStateImmediate();
+      window.setTimeout(() => {
+        if (activeFaceRig === rigRef && activePinStep === 0) {
+          rigRef.clearPinMarkers();
+        }
+      }, 500);
+      rigRef.triggerTestBlink();
+      setStatus('Face pieces & lips saved for this username.', 'ok');
+    };
+
+    const handleOverlayMouthPick: Parameters<AvatarViewer['setRegionPickTarget']>[1] = (result) => {
+      if (!activeFaceRig || !activeRig || activePinStep !== 3 || !overlayShellMesh) return;
+      overlayShellMesh.updateMatrixWorld(true);
+      headMesh.updateMatrixWorld(true);
+
+      if (result.kind === 'click') {
+        if (!result.clickHit?.uv) {
+          setStatus('Clicked point has no UV coordinates on the face layer.', 'error');
+          return;
+        }
+        const localPt = overlayShellMesh.worldToLocal(result.clickHit.point.clone());
+        const markerPt = headMesh.worldToLocal(result.clickHit.point.clone());
+        finishOverlayMouthPin(
+          {
+            point: { x: localPt.x, y: localPt.y, z: localPt.z },
+            uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
+          },
+          { x: markerPt.x, y: markerPt.y, z: markerPt.z }
+        );
+        return;
+      }
+
+      const uvHits = result.boxHits.filter((h) => h.uv !== null);
+      if (uvHits.length === 0) {
+        setStatus('No lip surface inside box. Drag across the mouth.', 'error');
+        return;
+      }
+
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
+      let mSumX = 0;
+      let mSumY = 0;
+      let mSumZ = 0;
+
+      for (const h of uvHits) {
+        const u = h.uv!.x;
+        const v = h.uv!.y;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        const lp = overlayShellMesh.worldToLocal(h.point.clone());
+        sumX += lp.x;
+        sumY += lp.y;
+        sumZ += lp.z;
+        const mp = headMesh.worldToLocal(h.point.clone());
+        mSumX += mp.x;
+        mSumY += mp.y;
+        mSumZ += mp.z;
+      }
+
+      const count = uvHits.length;
+      finishOverlayMouthPin(
+        {
+          point: { x: sumX / count, y: sumY / count, z: sumZ / count },
+          uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
+          uvRect: { minU, maxU, minV, maxV },
+        },
+        { x: mSumX / count, y: mSumY / count, z: mSumZ / count }
+      );
+    };
 
     viewer.setRegionPickTarget(
       headMesh,
@@ -1542,7 +1661,12 @@ function runControlMode(): void {
           }
 
           if (pickedIds.length === 0 || !markerPt) {
-            setStatus('No face pieces selected. Drag around or click the eye/mouth.', 'error');
+            setStatus(
+              activePinStep === 3
+                ? 'No exposed 3D mouth piece found here. Try dragging closer to the lips or cancel.'
+                : 'No face pieces selected. Drag around or click the eye/mouth.',
+              'error'
+            );
             return;
           }
 
@@ -1563,6 +1687,13 @@ function runControlMode(): void {
             activeFaceRig.showPinMarkers(markerPoints());
             activePinStep = 3;
             syncPinStepUI();
+            if (overlayShellMesh) {
+              viewer.setRegionPickTarget(
+                overlayShellMesh,
+                handleOverlayMouthPick,
+                PIN_STEP_META[3].color
+              );
+            }
           } else if (activePinStep === 3) {
             collectedIslandIds.mouth = pickedIds;
             collectedPins.mouth = markerPin;
@@ -1934,7 +2065,8 @@ function runControlMode(): void {
         const faceRig = new ProceduralFaceRig(
           headAnchor.headMesh,
           result.user.name,
-          (anchors) => updateFaceSourcePill(anchors.source)
+          (anchors) => updateFaceSourcePill(anchors.source),
+          headAnchor.overlayShellMesh
         );
         faceRig.setEnabled(initialFaceEnabled);
         faceRig.setPreviewCanvas(faceUvPreviewCanvas);

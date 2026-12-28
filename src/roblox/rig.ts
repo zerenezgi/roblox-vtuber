@@ -21,6 +21,7 @@ export interface HeadSurfaceAnchor {
   depth: number;
   frontZ: number;
   headMesh: THREE.Mesh | null;
+  overlayShellMesh: THREE.Mesh | null;
 }
 
 interface IndexedPart {
@@ -174,6 +175,7 @@ export class AvatarRig {
         depth: 1.2,
         frontZ: 0.6,
         headMesh: null,
+        overlayShellMesh: null,
       };
     }
 
@@ -202,6 +204,20 @@ export class AvatarRig {
       }
     }
 
+    const overlaySource = source.filter(
+      (entry) => entry.mesh.userData.isTransparentOverlayShell === true
+    );
+    let overlayShellMesh: THREE.Mesh | null = null;
+    if (overlaySource.length > 0) {
+      let bestOverlay = overlaySource[0];
+      for (const entry of overlaySource) {
+        if (entry.height > bestOverlay.height) {
+          bestOverlay = entry;
+        }
+      }
+      overlayShellMesh = bestOverlay.mesh;
+    }
+
     return {
       centerX: center.x,
       centerY: center.y,
@@ -211,6 +227,7 @@ export class AvatarRig {
       depth: Math.max(size.z, 0.4),
       frontZ: combined.max.z,
       headMesh: bestMesh,
+      overlayShellMesh,
     };
   }
 
