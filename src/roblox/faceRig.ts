@@ -37,6 +37,7 @@ export interface FaceRigInput {
   mirror: boolean;
   blendshapes: Record<string, number>;
   micSpeaking: number;
+  micVoice?: number;
 }
 
 interface StoredFaceDataV3 {
@@ -2007,8 +2008,8 @@ export class ProceduralFaceRig {
     } else if (input.webcamActive && Object.keys(input.blendshapes).length > 0) {
       const rawLeft = input.blendshapes.eyeBlinkLeft ?? 0;
       const rawRight = input.blendshapes.eyeBlinkRight ?? 0;
-      const mappedLeft = input.mirror ? rawRight : rawLeft;
-      const mappedRight = input.mirror ? rawLeft : rawRight;
+      const mappedLeft = input.mirror ? rawLeft : rawRight;
+      const mappedRight = input.mirror ? rawRight : rawLeft;
 
       this.leftHoldTimer =
         mappedLeft >= BLINK_THRESHOLD
@@ -2034,8 +2035,8 @@ export class ProceduralFaceRig {
       }
     }
 
-    const leftRate = targetLeftBlink > this.leftBlink ? 32 : 16;
-    const rightRate = targetRightBlink > this.rightBlink ? 32 : 16;
+    const leftRate = targetLeftBlink > this.leftBlink ? 36 : 18;
+    const rightRate = targetRightBlink > this.rightBlink ? 36 : 18;
     this.leftBlink +=
       (targetLeftBlink - this.leftBlink) * (1 - Math.exp(-leftRate * clampedDt));
     this.rightBlink +=
@@ -2052,19 +2053,27 @@ export class ProceduralFaceRig {
       targetMouth = Math.max(0, Math.sin(t * 13) * 0.5 + 0.5) * 0.92;
     } else {
       const jawRaw = input.blendshapes.jawOpen ?? 0;
-      const jawNorm = Math.min(1, Math.max(0, (jawRaw - 0.06) / 0.52));
-      targetMouth = input.webcamActive
-        ? Math.max(jawNorm, input.micSpeaking * 0.95)
-        : input.micSpeaking;
+      const jawLinear = THREE.MathUtils.clamp(
+        ((jawRaw - 0.025) / 0.28) * this.intensity,
+        0,
+        1
+      );
+      const jawDrive = jawLinear > 0 ? Math.pow(jawLinear, 0.68) : 0;
+
+      const micRawAbove = input.micVoice ?? input.micSpeaking;
+      const micLinear = THREE.MathUtils.clamp(micRawAbove * 2.2 * this.intensity, 0, 1);
+      const micDrive = micLinear > 0 ? Math.pow(micLinear, 0.65) : 0;
+
+      targetMouth = input.webcamActive ? Math.max(jawDrive, micDrive) : micDrive;
     }
 
-    const mouthRate = targetMouth > this.mouthOpen ? 24 : 12;
+    const mouthRate = targetMouth > this.mouthOpen ? 36 : 18;
     this.mouthOpen +=
       (targetMouth - this.mouthOpen) * (1 - Math.exp(-mouthRate * clampedDt));
     if (this.mouthOpen < 0.005) this.mouthOpen = 0;
 
-    const bL = THREE.MathUtils.clamp(this.leftBlink * this.intensity, 0, 1.0);
-    const bR = THREE.MathUtils.clamp(this.rightBlink * this.intensity, 0, 1.0);
+    const bL = THREE.MathUtils.clamp(this.leftBlink, 0, 1.0);
+    const bR = THREE.MathUtils.clamp(this.rightBlink, 0, 1.0);
     const leftScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bL);
     const rightScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bR);
 

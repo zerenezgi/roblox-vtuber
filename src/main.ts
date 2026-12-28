@@ -146,29 +146,6 @@ app.innerHTML = `
         </div>
       </div>
 
-      <div class="pin-row">
-        <button id="pin-face-btn" class="btn btn-secondary btn-compact" type="button">
-          Pin Face
-        </button>
-        <span id="face-source-pill" class="summary-pill mono">Default</span>
-      </div>
-
-      <div class="parts-actions">
-        <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
-          Show Boxes
-        </button>
-        <span id="face-mode-label" class="subtle-note">3D Island Scale</span>
-      </div>
-
-      <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
-        <canvas id="face-uv-preview" class="uv-preview-canvas" width="120" height="120"></canvas>
-      </div>
-
-      <div id="pin-guide" class="pin-guide" hidden>
-        <span id="pin-step-text" class="pin-step-text">1/3 Click Left Eye</span>
-        <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
-      </div>
-
       <div class="slider-row">
         <div class="slider-header">
           <label class="slider-label" for="face-intensity-slider">Intensity</label>
@@ -185,42 +162,69 @@ app.innerHTML = `
         />
       </div>
 
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
-          <span id="mouth-narrow-value" class="mono">45%</span>
-        </div>
-        <input
-          id="mouth-narrow-slider"
-          class="slider"
-          type="range"
-          min="0"
-          max="1.00"
-          step="0.05"
-          value="0.45"
-        />
+      <div id="pin-guide" class="pin-guide" hidden>
+        <span id="pin-step-text" class="pin-step-text">1/3 Click Left Eye</span>
+        <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
       </div>
 
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="blink-min-slider">Closed Eye</label>
-          <span id="blink-min-value" class="mono">24%</span>
-        </div>
-        <input
-          id="blink-min-slider"
-          class="slider"
-          type="range"
-          min="0.10"
-          max="0.45"
-          step="0.02"
-          value="0.24"
-        />
-      </div>
+      <details id="face-settings-details" class="collapsible">
+        <summary class="collapsible-summary">
+          <span>Face Settings</span>
+          <span id="face-source-pill" class="summary-pill mono">Default</span>
+        </summary>
+        <div class="collapsible-body">
+          <div class="parts-actions">
+            <button id="pin-face-btn" class="btn btn-secondary btn-compact" type="button">
+              Pin Face
+            </button>
+            <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
+              Show Boxes
+            </button>
+          </div>
+          <span id="face-mode-label" class="subtle-note">3D Island Scale</span>
 
-      <div class="parts-actions">
-        <button id="face-test-blink-btn" class="mini-btn mini-btn-tall" type="button">Test Blink</button>
-        <button id="face-test-talk-btn" class="mini-btn mini-btn-tall" type="button">Test Talk</button>
-      </div>
+          <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
+            <canvas id="face-uv-preview" class="uv-preview-canvas" width="120" height="120"></canvas>
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
+              <span id="mouth-narrow-value" class="mono">45%</span>
+            </div>
+            <input
+              id="mouth-narrow-slider"
+              class="slider"
+              type="range"
+              min="0"
+              max="1.00"
+              step="0.05"
+              value="0.45"
+            />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="blink-min-slider">Closed Eye</label>
+              <span id="blink-min-value" class="mono">24%</span>
+            </div>
+            <input
+              id="blink-min-slider"
+              class="slider"
+              type="range"
+              min="0.10"
+              max="0.45"
+              step="0.02"
+              value="0.24"
+            />
+          </div>
+
+          <div class="parts-actions">
+            <button id="face-test-blink-btn" class="mini-btn mini-btn-tall" type="button">Test Blink</button>
+            <button id="face-test-talk-btn" class="mini-btn mini-btn-tall" type="button">Test Talk</button>
+          </div>
+        </div>
+      </details>
     </section>
 
     <section id="rig-section" class="section" hidden>
@@ -777,6 +781,7 @@ viewer.setFrameCallback((dt) => {
         mirror: faceTracker.isMirror(),
         blendshapes: faceState?.blendshapes ?? {},
         micSpeaking: micReading.speaking,
+        micVoice: micReading.voiceLevel,
       },
       viewer.getRenderer()
     );

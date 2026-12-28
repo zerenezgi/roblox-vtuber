@@ -2,6 +2,7 @@ export interface MicReading {
   active: boolean;
   rawLevel: number;
   speaking: number;
+  voiceLevel: number;
 }
 
 export class MicTracker {
@@ -70,7 +71,7 @@ export class MicTracker {
     if (!this.active || !this.analyser || !this.buffer) {
       this.smoothedSpeaking = 0;
       this.lastRawLevel = 0;
-      return { active: false, rawLevel: 0, speaking: 0 };
+      return { active: false, rawLevel: 0, speaking: 0, voiceLevel: 0 };
     }
 
     this.analyser.getFloatTimeDomainData(this.buffer);
@@ -101,6 +102,7 @@ export class MicTracker {
       active: true,
       rawLevel: this.lastRawLevel,
       speaking: this.smoothedSpeaking,
+      voiceLevel: above,
     };
   }
 
