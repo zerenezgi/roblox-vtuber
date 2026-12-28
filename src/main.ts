@@ -14,6 +14,7 @@ import {
   type LightingPreset,
 } from './scene/viewer';
 import {
+  getOrCreateObsRoomId,
   loadAppSettings,
   loadAvatarProfile,
   loadBackgroundImage,
@@ -93,8 +94,12 @@ function updateSliderFill(slider: HTMLInputElement): void {
 }
 
 function runOverlayMode(): void {
+  document.documentElement.classList.add('overlay-mode');
   document.body.classList.add('overlay-mode');
   app!.innerHTML = `<div id="viewport" class="viewport" data-bg="transparent"></div>`;
+
+  const roomParam = (urlParams.get('room') ?? '').trim();
+  const userParam = (urlParams.get('user') ?? '').trim();
 
   const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
   const viewer = new AvatarViewer(viewport);
@@ -105,6 +110,7 @@ function runOverlayMode(): void {
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
   let loadedUsername = '';
+  let loadingUsername = '';
   let loadSeq = 0;
   let pendingState: SyncStatePacket | null = null;
   let latestFrame: SyncFramePacket | null = null;
@@ -146,8 +152,14 @@ function runOverlayMode(): void {
     }
   };
 
-  const loadOverlayAvatar = async (state: SyncStatePacket): Promise<void> => {
+  const loadOverlayAvatar = async (
+    state: SyncStatePacket,
+    useBustFallback = false
+  ): Promise<void> => {
     const seq = ++loadSeq;
+    const targetLower = state.username.trim().toLowerCase();
+    loadingUsername = targetLower;
+
     try {
       const payload = await fetchRobloxAvatar3D(state.username);
       if (seq !== loadSeq) return;
@@ -159,23 +171,40 @@ function runOverlayMode(): void {
         activeFaceRig = null;
       }
 
-      const latest = pendingState ?? state;
-      viewer.setAvatar(result.root, latest.camera);
+      const synced = pendingState;
+      const initialCamera = synced
+        ? synced.camera
+        : useBustFallback
+          ? 'bust'
+          : state.camera;
+
+      viewer.setAvatar(result.root, initialCamera);
       activeRig = result.rig;
       loadedUsername = result.user.name.toLowerCase();
+      loadingUsername = '';
 
       const headAnchor = result.rig.getHeadSurfaceAnchor();
       if (headAnchor.headMesh) {
         activeFaceRig = new ProceduralFaceRig(headAnchor.headMesh, result.user.name);
       }
 
-      applyStateToLoadedAvatar(latest);
+      if (synced) {
+        applyStateToLoadedAvatar(synced);
+      } else {
+        viewer.setLightingPreset(state.lightingPreset);
+        viewer.setBrightness(state.brightness);
+        idleSwayEnabled = state.idleSway ?? true;
+        activeRig.setNeckRatio(state.neckRatio);
+      }
     } catch (err) {
+      if (seq === loadSeq) {
+        loadingUsername = '';
+      }
       console.warn('[obs-overlay] Failed to load avatar:', err);
     }
   };
 
-  const syncClient = new OverlaySyncClient({
+  const syncClient = new OverlaySyncClient(roomParam, {
     onState: (state) => {
       pendingState = state;
       viewer.setLightingPreset(state.lightingPreset);
@@ -184,8 +213,11 @@ function runOverlayMode(): void {
 
       const nextUser = state.username.trim().toLowerCase();
       if (!nextUser) return;
+      if (nextUser === loadingUsername) {
+        return;
+      }
       if (nextUser !== loadedUsername) {
-        void loadOverlayAvatar(state);
+        void loadOverlayAvatar(state, false);
       } else {
         applyStateToLoadedAvatar(state);
       }
@@ -194,6 +226,26 @@ function runOverlayMode(): void {
       latestFrame = frame;
     },
   });
+
+  if (userParam) {
+    void loadOverlayAvatar(
+      {
+        username: userParam,
+        lightingPreset: 'bright',
+        brightness: 1,
+        neckRatio: 0.72,
+        idleSway: true,
+        faceRigEnabled: true,
+        faceRigSettings: {
+          intensity: 1,
+          restNarrow: 0.45,
+          blinkMinScale: 0.24,
+        },
+        camera: viewer.getCameraPose(),
+      },
+      true
+    );
+  }
 
   viewer.setFrameCallback((dt) => {
     if (activeRig) {
@@ -737,8 +789,9 @@ function runControlMode(): void {
               <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
             </div>
             <div class="bg-row-bottom">
-              <div class="segmented segmented-2" role="group" aria-label="Additional backgrounds">
+              <div class="segmented segmented-3" role="group" aria-label="Additional backgrounds">
                 <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
+                <button class="seg-btn" type="button" data-bg-mode="transparent">Transparent</button>
                 <button id="bg-image-btn" class="seg-btn" type="button" data-bg-mode="image">Image</button>
               </div>
               <button id="bg-image-clear" class="bg-clear-btn" type="button" title="Remove background image" aria-label="Remove background image" hidden>×</button>
@@ -765,7 +818,7 @@ function runControlMode(): void {
             Copy OBS URL
           </button>
           <p class="subtle-note">
-            OBS Browser Source stays 100% transparent regardless of the preview background above.
+            Add as an OBS Browser Source (100% transparent, keep this tab open for live motion) — or pick Green/Magenta above for Window Capture + Chroma Key.
           </p>
         </section>
       </div>
@@ -1076,7 +1129,7 @@ function runControlMode(): void {
     };
   }
 
-  const controlSync = new ControlSyncClient((overlayCount) => {
+  const controlSync = new ControlSyncClient(getOrCreateObsRoomId(), (overlayCount) => {
     const connected = overlayCount > 0;
     obsStatusPill.textContent = connected
       ? overlayCount > 1
@@ -2423,20 +2476,59 @@ function runControlMode(): void {
   });
 
   copyObsUrlBtn.addEventListener('click', () => {
-    const overlayUrl = `${window.location.origin}/?overlay=1`;
+    const url = new URL(`${window.location.origin}/`);
+    url.searchParams.set('overlay', '1');
+    url.searchParams.set('room', controlSync.getRoomId());
+    const userToInclude = (
+      activeUsername ||
+      usernameInput.value ||
+      appSettings.lastUsername
+    ).trim();
+    if (userToInclude) {
+      url.searchParams.set('user', userToInclude);
+    }
+    const overlayUrl = url.toString();
+
     const showCopied = () => {
       copyObsUrlBtn.textContent = 'Copied!';
       if (copyFeedbackTimer !== null) window.clearTimeout(copyFeedbackTimer);
       copyFeedbackTimer = window.setTimeout(() => {
         copyObsUrlBtn.textContent = 'Copy OBS URL';
         copyFeedbackTimer = null;
-      }, 1500);
+      }, 1600);
+    };
+
+    const legacyCopy = (): boolean => {
+      try {
+        const textarea = document.createElement('textarea');
+        textarea.value = overlayUrl;
+        textarea.setAttribute('readonly', '');
+        textarea.style.position = 'fixed';
+        textarea.style.opacity = '0';
+        textarea.style.left = '-9999px';
+        document.body.appendChild(textarea);
+        textarea.select();
+        const ok = document.execCommand('copy');
+        textarea.remove();
+        return ok;
+      } catch {
+        return false;
+      }
     };
 
     if (navigator.clipboard?.writeText) {
-      void navigator.clipboard.writeText(overlayUrl).then(showCopied).catch(() => {
-        window.prompt('Copy this OBS Browser Source URL:', overlayUrl);
-      });
+      void navigator.clipboard
+        .writeText(overlayUrl)
+        .then(showCopied)
+        .catch(() => {
+          if (legacyCopy()) {
+            showCopied();
+          } else {
+            window.prompt('Copy this OBS Browser Source URL:', overlayUrl);
+          }
+        });
+    } else if (legacyCopy()) {
+      showCopied();
     } else {
       window.prompt('Copy this OBS Browser Source URL:', overlayUrl);
     }

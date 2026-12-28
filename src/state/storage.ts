@@ -31,6 +31,7 @@ export interface AvatarProfile {
 
 const APP_SETTINGS_KEY = 'roblox-vtuber:app-settings:v1';
 const BG_IMAGE_KEY = 'roblox-vtuber:bg-image:v1';
+const OBS_ROOM_KEY = 'roblox-vtuber:obs-room:v1';
 const AVATAR_PROFILE_PREFIX = 'roblox-vtuber:avatar-profile:v1:';
 const MAX_RECENT = 5;
 const CURRENT_BG_DEFAULT_VERSION = 2;
@@ -53,7 +54,14 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
 };
 
 const VALID_LIGHTING = new Set<LightingPreset>(['bright', 'soft']);
-const VALID_BG = new Set<BackgroundMode>(['paper', 'dark', 'green', 'magenta', 'image']);
+const VALID_BG = new Set<BackgroundMode>([
+  'paper',
+  'dark',
+  'green',
+  'magenta',
+  'transparent',
+  'image',
+]);
 const VALID_CAM_PRESET = new Set<CameraPreset>(['bust', 'closeup', 'full']);
 
 function clamp(value: number, min: number, max: number): number {
@@ -240,4 +248,37 @@ export function saveAvatarProfile(username: string, profile: AvatarProfile): voi
   } catch {
     // Ignore storage quota or privacy mode errors
   }
+}
+
+export function getOrCreateObsRoomId(): string {
+  const validPattern = /^[a-z0-9]{10,20}$/;
+  try {
+    const existing = window.localStorage.getItem(OBS_ROOM_KEY)?.trim().toLowerCase();
+    if (existing && validPattern.test(existing)) {
+      return existing;
+    }
+  } catch {
+    // Ignore storage read errors
+  }
+
+  const alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  let roomId = '';
+  if (window.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(12);
+    window.crypto.getRandomValues(bytes);
+    for (let i = 0; i < bytes.length; i++) {
+      roomId += alphabet[bytes[i] % alphabet.length];
+    }
+  } else {
+    for (let i = 0; i < 12; i++) {
+      roomId += alphabet[Math.floor(Math.random() * alphabet.length)];
+    }
+  }
+
+  try {
+    window.localStorage.setItem(OBS_ROOM_KEY, roomId);
+  } catch {
+    // Ignore storage write errors
+  }
+  return roomId;
 }

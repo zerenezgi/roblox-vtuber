@@ -555,6 +555,7 @@ export class AvatarViewer {
 
   public setBackground(mode: BackgroundMode): void {
     this.backgroundMode = mode;
+    this.scene.background = null;
     if (mode === 'transparent' || mode === 'image') {
       this.renderer.setClearColor(0x000000, 0);
       this.container.dataset.bg = mode;
