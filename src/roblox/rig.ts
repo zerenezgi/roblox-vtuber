@@ -1,8 +1,9 @@
 import * as THREE from 'three';
 import type { PartAssignment, RigPartInfo } from './types';
 
-export interface ArmAnglesDeg {
+export interface ArmDirVec {
   x: number;
+  y: number;
   z: number;
 }
 
@@ -14,8 +15,8 @@ export interface RigMotionInput {
   speakingLevel: number;
   idleEnabled: boolean;
   armTrackingEnabled?: boolean;
-  targetLeftArm?: ArmAnglesDeg;
-  targetRightArm?: ArmAnglesDeg;
+  targetLeftArm?: ArmDirVec;
+  targetRightArm?: ArmDirVec;
 }
 
 export interface HeadSurfaceAnchor {
@@ -46,6 +47,7 @@ interface IndexedPart {
 
 const MIN_NECK_RATIO = 0.5;
 const MAX_NECK_RATIO = 0.9;
+const DOWN_VEC = new THREE.Vector3(0, -1, 0);
 
 export class AvatarRig {
   public readonly root = new THREE.Group();
@@ -62,8 +64,10 @@ export class AvatarRig {
 
   private neckRatio: number;
   private currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
-  private currentLeftArm: ArmAnglesDeg = { x: 0, z: 0 };
-  private currentRightArm: ArmAnglesDeg = { x: 0, z: 0 };
+  private readonly currentLeftArmDir = new THREE.Vector3(0, -1, 0);
+  private readonly currentRightArmDir = new THREE.Vector3(0, -1, 0);
+  private readonly tempArmTarget = new THREE.Vector3();
+  private headAccessoriesHidden = false;
   private elapsedTime = 0;
   private speechPhase = 0;
   private hasLeftArm = false;
@@ -142,11 +146,36 @@ export class AvatarRig {
   }
 
   public setHeadAccessoriesHidden(hidden: boolean): void {
+    this.headAccessoriesHidden = hidden;
     for (const entry of this.parts) {
-      if (entry.isHandle && this.getEffectivePart(entry) === 'head') {
+      const part = this.getEffectivePart(entry);
+      if (part === 'hidden') {
+        entry.mesh.visible = false;
+      } else if (entry.isHandle && part === 'head') {
         entry.mesh.visible = !hidden;
       }
     }
+  }
+
+  public getPartInfo(name: string): RigPartInfo | null {
+    const entry = this.partByName.get(name);
+    if (!entry) return null;
+    const autoPart = this.computeAutoPart(entry);
+    const override = this.overrides.get(entry.name);
+    return {
+      name: entry.name,
+      minY: entry.minY,
+      maxY: entry.maxY,
+      centerY: entry.centerY,
+      height: entry.height,
+      autoPart,
+      part: override ?? autoPart,
+      isOverridden: override !== undefined && override !== autoPart,
+    };
+  }
+
+  public getMeshByName(name: string): THREE.Mesh | null {
+    return this.partByName.get(name)?.mesh ?? null;
   }
 
   public getHeadSurfaceAnchor(): HeadSurfaceAnchor {
@@ -230,7 +259,7 @@ export class AvatarRig {
     const entry = this.partByName.get(name);
     if (!entry) return null;
     const current = this.getEffectivePart(entry);
-    const order: PartAssignment[] = ['head', 'body', 'leftArm', 'rightArm'];
+    const order: PartAssignment[] = ['head', 'body', 'leftArm', 'rightArm', 'hidden'];
     const next = order[(order.indexOf(current) + 1) % order.length];
     this.setPartOverride(name, next);
     return next;
@@ -257,7 +286,8 @@ export class AvatarRig {
         (part === 'head' ||
           part === 'body' ||
           part === 'leftArm' ||
-          part === 'rightArm') &&
+          part === 'rightArm' ||
+          part === 'hidden') &&
         this.partByName.has(name)
       ) {
         const entry = this.partByName.get(name)!;
@@ -310,27 +340,46 @@ export class AvatarRig {
       (input.targetPitchDeg - this.currentPoseDeg.pitch) * alpha;
     this.currentPoseDeg.roll += (input.targetRollDeg - this.currentPoseDeg.roll) * alpha;
 
-    // Smoothly damp arm rotations toward live pose target or back to neutral (0, 0)
-    const armTargetL =
-      input.armTrackingEnabled && input.targetLeftArm
-        ? input.targetLeftArm
-        : { x: 0, z: 0 };
-    const armTargetR =
-      input.armTrackingEnabled && input.targetRightArm
-        ? input.targetRightArm
-        : { x: 0, z: 0 };
+    // Smoothly interpolate 3D arm direction vectors toward target or back to DOWN (0, -1, 0)
     const armLambda = THREE.MathUtils.lerp(18, 6.5, smoothing / 0.85);
     const armAlpha = 1 - Math.exp(-armLambda * clampedDt);
 
-    this.currentLeftArm.x += (armTargetL.x - this.currentLeftArm.x) * armAlpha;
-    this.currentLeftArm.z += (armTargetL.z - this.currentLeftArm.z) * armAlpha;
-    this.currentRightArm.x += (armTargetR.x - this.currentRightArm.x) * armAlpha;
-    this.currentRightArm.z += (armTargetR.z - this.currentRightArm.z) * armAlpha;
+    const dampArmDir = (
+      current: THREE.Vector3,
+      target: ArmDirVec | undefined,
+      enabled: boolean
+    ) => {
+      if (
+        enabled &&
+        target &&
+        Number.isFinite(target.x) &&
+        Number.isFinite(target.y) &&
+        Number.isFinite(target.z)
+      ) {
+        this.tempArmTarget.set(target.x, target.y, target.z);
+        if (this.tempArmTarget.lengthSq() > 1e-6) {
+          this.tempArmTarget.normalize();
+        } else {
+          this.tempArmTarget.copy(DOWN_VEC);
+        }
+      } else {
+        this.tempArmTarget.copy(DOWN_VEC);
+      }
 
-    if (Math.abs(this.currentLeftArm.x) < 0.05) this.currentLeftArm.x = 0;
-    if (Math.abs(this.currentLeftArm.z) < 0.05) this.currentLeftArm.z = 0;
-    if (Math.abs(this.currentRightArm.x) < 0.05) this.currentRightArm.x = 0;
-    if (Math.abs(this.currentRightArm.z) < 0.05) this.currentRightArm.z = 0;
+      current.lerp(this.tempArmTarget, armAlpha);
+      if (current.lengthSq() > 1e-6) {
+        current.normalize();
+      } else {
+        current.copy(DOWN_VEC);
+      }
+      if (!enabled && current.distanceToSquared(DOWN_VEC) < 1e-5) {
+        current.copy(DOWN_VEC);
+      }
+    };
+
+    const armsOn = Boolean(input.armTrackingEnabled);
+    dampArmDir(this.currentLeftArmDir, input.targetLeftArm, armsOn);
+    dampArmDir(this.currentRightArmDir, input.targetRightArm, armsOn);
 
     // Subtle idle breathing (arms stay at resting emote pose unless Arm Tracking is enabled)
     let breathY = 0;
@@ -400,35 +449,15 @@ export class AvatarRig {
     );
 
     if (this.hasLeftArm) {
-      const leftXRad = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(this.currentLeftArm.x),
-        -0.5,
-        1.0
-      );
-      const leftZRad = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(this.currentLeftArm.z),
-        -0.4,
-        2.65
-      );
-      this.leftArmPivot.rotation.set(-leftXRad, 0, -leftZRad, 'YXZ');
+      this.leftArmPivot.quaternion.setFromUnitVectors(DOWN_VEC, this.currentLeftArmDir);
     } else {
-      this.leftArmPivot.rotation.set(0, 0, 0, 'YXZ');
+      this.leftArmPivot.quaternion.identity();
     }
 
     if (this.hasRightArm) {
-      const rightXRad = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(this.currentRightArm.x),
-        -0.5,
-        1.0
-      );
-      const rightZRad = THREE.MathUtils.clamp(
-        THREE.MathUtils.degToRad(this.currentRightArm.z),
-        -0.4,
-        2.65
-      );
-      this.rightArmPivot.rotation.set(-rightXRad, 0, rightZRad, 'YXZ');
+      this.rightArmPivot.quaternion.setFromUnitVectors(DOWN_VEC, this.currentRightArmDir);
     } else {
-      this.rightArmPivot.rotation.set(0, 0, 0, 'YXZ');
+      this.rightArmPivot.quaternion.identity();
     }
 
     this.root.position.y = breathY + bounceY;
@@ -568,13 +597,14 @@ export class AvatarRig {
 
     const H = this.totalHeight;
     const armSpanY = maxY - minY;
-    const shoulderRefY = neckY - 0.06 * H;
+    const shoulderRefY = neckY - 0.05 * H;
     const pivotY =
       armSpanY < 0.1 * H
         ? maxY
-        : THREE.MathUtils.clamp(shoulderRefY, minY + 0.04 * H, maxY - 0.04 * H);
+        : THREE.MathUtils.clamp(shoulderRefY, minY + 0.04 * H, maxY - 0.03 * H);
 
-    const inset = Math.min(upperArm.width * 0.18, 0.22);
+    // Keep shoulder pivot snug on the inner-upper corner closest to torso
+    const inset = Math.min(upperArm.width * 0.12, 0.14);
     const pivotX = side === 'left' ? upperArm.maxX - inset : upperArm.minX + inset;
     const pivotZ = upperArm.centerZ;
 
@@ -595,10 +625,13 @@ export class AvatarRig {
     const bodyEntries: IndexedPart[] = [];
     const leftArmEntries: IndexedPart[] = [];
     const rightArmEntries: IndexedPart[] = [];
+    const hiddenEntries: IndexedPart[] = [];
 
     for (const entry of this.parts) {
       const part = this.getEffectivePart(entry);
-      if (part === 'head') {
+      if (part === 'hidden') {
+        hiddenEntries.push(entry);
+      } else if (part === 'head') {
         headEntries.push(entry);
         if (!entry.isHandle) {
           primaryHeadEntries.push(entry);
@@ -628,18 +661,19 @@ export class AvatarRig {
 
     const prevRootRot = this.root.rotation.clone();
     const prevHeadRot = this.headPivot.rotation.clone();
-    const prevLeftArmRot = this.leftArmPivot.rotation.clone();
-    const prevRightArmRot = this.rightArmPivot.rotation.clone();
+    const prevLeftArmQuat = this.leftArmPivot.quaternion.clone();
+    const prevRightArmQuat = this.rightArmPivot.quaternion.clone();
 
     this.root.rotation.set(0, 0, 0, 'YXZ');
     this.headPivot.rotation.set(0, 0, 0, 'YXZ');
-    this.leftArmPivot.rotation.set(0, 0, 0, 'YXZ');
-    this.rightArmPivot.rotation.set(0, 0, 0, 'YXZ');
+    this.leftArmPivot.quaternion.identity();
+    this.rightArmPivot.quaternion.identity();
     this.headPivot.position.set(pivotX, neckY, pivotZ);
 
     for (const entry of headEntries) {
       this.headPivot.add(entry.mesh);
       entry.mesh.position.set(-pivotX, -neckY, -pivotZ);
+      entry.mesh.visible = !(this.headAccessoriesHidden && entry.isHandle);
     }
 
     this.hasLeftArm = this.attachArmGroup(
@@ -649,6 +683,10 @@ export class AvatarRig {
       torsoCenterX,
       neckY
     );
+    for (const entry of leftArmEntries) {
+      entry.mesh.visible = true;
+    }
+
     this.hasRightArm = this.attachArmGroup(
       rightArmEntries,
       this.rightArmPivot,
@@ -656,16 +694,26 @@ export class AvatarRig {
       torsoCenterX,
       neckY
     );
+    for (const entry of rightArmEntries) {
+      entry.mesh.visible = true;
+    }
 
     for (const entry of bodyEntries) {
       this.bodyGroup.add(entry.mesh);
       entry.mesh.position.set(0, 0, 0);
+      entry.mesh.visible = true;
+    }
+
+    for (const entry of hiddenEntries) {
+      this.bodyGroup.add(entry.mesh);
+      entry.mesh.position.set(0, 0, 0);
+      entry.mesh.visible = false;
     }
 
     this.root.rotation.copy(prevRootRot);
     this.headPivot.rotation.copy(prevHeadRot);
-    this.leftArmPivot.rotation.copy(prevLeftArmRot);
-    this.rightArmPivot.rotation.copy(prevRightArmRot);
+    this.leftArmPivot.quaternion.copy(prevLeftArmQuat);
+    this.rightArmPivot.quaternion.copy(prevRightArmQuat);
     this.root.updateMatrixWorld(true);
     this.onRebuildCallback?.();
   }

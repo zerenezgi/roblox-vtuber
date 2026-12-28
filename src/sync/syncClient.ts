@@ -39,8 +39,8 @@ export interface SyncFramePacket {
   blinkR: number;
   mouthOpen: number;
   armTracking?: boolean;
-  armL?: { x: number; z: number };
-  armR?: { x: number; z: number };
+  armL?: { x: number; y: number; z: number };
+  armR?: { x: number; y: number; z: number };
 }
 
 const FRAME_INTERVAL_MS = 33;

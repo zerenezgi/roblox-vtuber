@@ -1,5 +1,6 @@
 import { FilesetResolver, PoseLandmarker } from '@mediapipe/tasks-vision';
-import type { ArmAnglesDeg } from '../roblox/rig';
+import * as THREE from 'three';
+import type { ArmDirVec } from '../roblox/rig';
 
 const WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -7,21 +8,19 @@ const POSE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
 const MIN_INFERENCE_INTERVAL_MS = 45;
-const MIN_VISIBILITY = 0.45;
-const DEFAULT_NEUTRAL_ELEVATION_RAD = 0.15;
-const DEFAULT_NEUTRAL_FORWARD_RAD = 0.0;
-const MIN_DELTA_ELEVATION_RAD = -0.35;
-const MAX_DELTA_ELEVATION_RAD = 2.6;
-const MIN_DELTA_FORWARD_RAD = -0.45;
-const MAX_DELTA_FORWARD_RAD = 0.95;
-const FORWARD_FILTER_ALPHA = 0.22;
+const MIN_VISIBILITY = 0.4;
+const AUTO_NEUTRAL_FRAMES = 6;
+const FWD_SMOOTH_ALPHA = 0.35;
+
+const DOWN_VEC = new THREE.Vector3(0, -1, 0);
+const DEFAULT_NEUTRAL_CANON = new THREE.Vector3(0.12, -0.993, 0).normalize();
 
 export interface ArmTrackingState {
   enabled: boolean;
   ready: boolean;
   hasPose: boolean;
-  left: ArmAnglesDeg;
-  right: ArmAnglesDeg;
+  left: ArmDirVec;
+  right: ArmDirVec;
 }
 
 interface LandmarkPoint {
@@ -31,20 +30,11 @@ interface LandmarkPoint {
   visibility?: number;
 }
 
-interface ArmAnglesRad {
-  elevation: number;
-  forward: number;
-}
-
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
-function radToDeg(rad: number): number {
-  return (rad * 180) / Math.PI;
-}
-
-function isLandmarkUsable(
+function isImageLandmarkUsable(
   pt: LandmarkPoint | undefined,
   checkBounds = true
 ): pt is LandmarkPoint {
@@ -52,85 +42,134 @@ function isLandmarkUsable(
   if (typeof pt.visibility === 'number' && pt.visibility < MIN_VISIBILITY) {
     return false;
   }
-  if (checkBounds && (pt.y < -0.05 || pt.y > 1.05 || pt.x < -0.15 || pt.x > 1.15)) {
+  if (checkBounds && (pt.y < -0.15 || pt.y > 1.15 || pt.x < -0.2 || pt.x > 1.2)) {
     return false;
   }
   return true;
 }
 
-function computeArmElevationRad(
-  shoulder: LandmarkPoint,
-  elbow: LandmarkPoint,
-  wrist: LandmarkPoint | undefined,
-  midShoulderX: number,
+/**
+ * Extracts a normalized 3D arm direction in canonical arm coordinates:
+ *   x = out  (> 0 outward away from torso)
+ *   y = up   (-1 straight down, +1 straight up)
+ *   z = fwd  (> 0 forward toward camera; MediaPipe z decreases toward camera)
+ */
+function extractCanonicalArmDir(
+  worldPts: LandmarkPoint[] | undefined,
+  imagePts: LandmarkPoint[],
+  iShoulder: number,
+  iElbow: number,
+  iWrist: number,
   videoAspect: number
-): number | null {
-  if (!isLandmarkUsable(shoulder, false) || !isLandmarkUsable(elbow, true)) {
+): THREE.Vector3 | null {
+  const imgShoulder = imagePts[iShoulder];
+  const imgElbow = imagePts[iElbow];
+  const imgWrist = imagePts[iWrist];
+
+  if (!isImageLandmarkUsable(imgShoulder, false) || !isImageLandmarkUsable(imgElbow, true)) {
     return null;
   }
 
-  let dx = elbow.x - shoulder.x;
-  let dy = elbow.y - shoulder.y;
+  const useWorld = worldPts !== undefined && worldPts.length > 16;
+  const pts = useWorld ? worldPts : imagePts;
+  const s = pts[iShoulder];
+  const e = pts[iElbow];
+  const w = pts[iWrist];
+  if (!s || !e) return null;
 
-  if (isLandmarkUsable(wrist, true)) {
-    const wdx = wrist.x - shoulder.x;
-    const wdy = wrist.y - shoulder.y;
-    dx = dx * 0.4 + wdx * 0.6;
-    dy = dy * 0.4 + wdy * 0.6;
+  const lSh = pts[11];
+  const rSh = pts[12];
+  const midShoulderX = lSh && rSh ? (lSh.x + rSh.x) * 0.5 : 0;
+  const outwardSign = s.x >= midShoulderX ? 1 : -1;
+
+  const xScale = useWorld ? 1 : videoAspect;
+
+  let dx = (e.x - s.x) * xScale;
+  let dy = e.y - s.y;
+  let dz = e.z - s.z;
+
+  if (w && isImageLandmarkUsable(imgWrist, true)) {
+    const wdx = (w.x - s.x) * xScale;
+    const wdy = w.y - s.y;
+    const wdz = w.z - s.z;
+    dx = dx * 0.35 + wdx * 0.65;
+    dy = dy * 0.35 + wdy * 0.65;
+    dz = dz * 0.35 + wdz * 0.65;
   }
 
-  // Dynamic outward sign relative to torso midline so outX > 0 is always outward
-  const outwardSign = shoulder.x >= midShoulderX ? 1 : -1;
-  const outX = dx * outwardSign * videoAspect;
-  // In MediaPipe image coords, y increases downward: downY > 0 means arm hangs down (0 rad)
-  const downY = dy;
+  const len = Math.hypot(dx, dy, dz);
+  if (len < 1e-4) return null;
 
-  if (Math.hypot(outX, downY) < 0.02) {
-    return null;
-  }
+  // Canonical (out, up, fwd):
+  // - MediaPipe y points downward -> up = -dy
+  // - MediaPipe z points away from camera -> fwd = -dz = shoulder.z - target.z > 0 when reaching forward
+  const out = dx * outwardSign;
+  const up = -dy;
+  const fwd = -dz;
 
-  // Guard the ±π branch cut when arm is overhead leaning slightly inward
-  const safeOutX = downY < 0 ? Math.max(outX, 0.001) : outX;
-  return Math.atan2(safeOutX, downY);
-}
-
-function computeArmForwardRad(
-  shoulder: LandmarkPoint | undefined,
-  elbow: LandmarkPoint | undefined,
-  wrist: LandmarkPoint | undefined
-): number | null {
-  if (!isLandmarkUsable(shoulder, false) || !isLandmarkUsable(elbow, false)) {
-    return null;
-  }
-
-  let dx = elbow.x - shoulder.x;
-  let dy = elbow.y - shoulder.y;
-  let dz = elbow.z - shoulder.z;
-
-  if (isLandmarkUsable(wrist, false)) {
-    dx = dx * 0.4 + (wrist.x - shoulder.x) * 0.6;
-    dy = dy * 0.4 + (wrist.y - shoulder.y) * 0.6;
-    dz = dz * 0.4 + (wrist.z - shoulder.z) * 0.6;
-  }
-
-  if (Math.hypot(dx, dy, dz) < 1e-3) {
-    return null;
-  }
-
-  // Dampen noisy MediaPipe Z depth and keep forward tilt conservative
-  return Math.atan2(-dz, Math.hypot(dx * 0.5, Math.abs(dy)) + 0.05) * 0.55;
+  return new THREE.Vector3(out, up, fwd).normalize();
 }
 
 /**
- * Lazy-loaded MediaPipe Pose Landmarker (Lite) tracker.
- * - Never downloads or initializes the model while `Arm Tracking` is Off.
- * - Reads only shoulder, elbow, and wrist landmarks (11, 12, 13, 14, 15, 16).
- * - Uses hanging-down = 0 rad elevation reference with 0.15 rad default neutral
- *   and relative calibration so arms never flip 180° overhead.
+ * Applies relative 3D calibration via quaternion (neutralDir -> DOWN) and clamps
+ * to natural anatomical shoulder ranges:
+ * - Forward reach: ~110°-115° comfortable range
+ * - Backward reach: max ~32° (-0.53)
+ * - Inward cross-body: max ~20° (-0.34)
+ * - Overhead: capped below antiparallel singularity (up <= 0.96)
+ */
+function computeRelativeClampedDir(
+  rawCanon: THREE.Vector3,
+  neutralCanon: THREE.Vector3,
+  tempQuat: THREE.Quaternion
+): THREE.Vector3 {
+  tempQuat.setFromUnitVectors(neutralCanon, DOWN_VEC);
+  const rel = rawCanon.clone().applyQuaternion(tempQuat);
+
+  let out = rel.x;
+  let up = rel.y;
+  let fwd = rel.z;
+
+  // Limit inward cross-body clipping (~20 deg)
+  out = Math.max(out, -0.34);
+
+  // Limit backward swing to ~32 deg (tighter when arm is raised)
+  const maxBack = up > -0.2 ? -0.26 : -0.53;
+  fwd = Math.max(fwd, maxBack);
+
+  // Allow forward reach up to ~115 deg (forward + slight upward lift) without flipping backward
+  if (fwd > 0.35 && out < 0.35) {
+    up = Math.min(up, 0.48);
+  } else {
+    up = clamp(up, -1, 0.95);
+  }
+
+  // Prevent exact antiparallel (0, +1, 0) singularity for setFromUnitVectors
+  if (up > 0.94 && Math.hypot(out, fwd) < 0.25) {
+    out = Math.max(out, 0.25);
+  }
+
+  const outVec = new THREE.Vector3(out, up, fwd);
+  if (outVec.lengthSq() < 1e-6) {
+    return DOWN_VEC.clone();
+  }
+  return outVec.normalize();
+}
+
+/**
+ * Lazy-loaded MediaPipe Pose Landmarker (Lite) 3D arm tracker.
+ * - Uses 3D metric `worldLandmarks` (falling back to `landmarks`) with
+ *   0.35 * upper + 0.65 * full shoulder-to-wrist blending.
+ * - Outputs avatar-local 3D target direction vectors (`ArmDirVec`) for
+ *   gimbal-free `Quaternion.setFromUnitVectors` rotation.
+ * - Auto-captures resting neutral pose over the first few stable downward frames;
+ *   `Calibrate` resets neutral at any time.
  */
 export class ArmTracker {
   private landmarker: PoseLandmarker | null = null;
   private initPromise: Promise<PoseLandmarker> | null = null;
+
+  private readonly tempQuat = new THREE.Quaternion();
 
   private enabled = false;
   private ready = false;
@@ -140,20 +179,23 @@ export class ArmTracker {
   private lastVideoTime = -1;
   private lastInferMs = 0;
 
-  private rawLeft: ArmAnglesRad | null = null;
-  private rawRight: ArmAnglesRad | null = null;
-  private filteredForwardLeft = 0;
-  private filteredForwardRight = 0;
-  private neutralLeft: ArmAnglesRad = {
-    elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
-    forward: DEFAULT_NEUTRAL_FORWARD_RAD,
-  };
-  private neutralRight: ArmAnglesRad = {
-    elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
-    forward: DEFAULT_NEUTRAL_FORWARD_RAD,
-  };
-  private mappedLeft: ArmAnglesDeg = { x: 0, z: 0 };
-  private mappedRight: ArmAnglesDeg = { x: 0, z: 0 };
+  private rawLeft: THREE.Vector3 | null = null;
+  private rawRight: THREE.Vector3 | null = null;
+  private filteredFwdLeft = 0;
+  private filteredFwdRight = 0;
+  private hasFwdLeft = false;
+  private hasFwdRight = false;
+
+  private neutralLeft = DEFAULT_NEUTRAL_CANON.clone();
+  private neutralRight = DEFAULT_NEUTRAL_CANON.clone();
+  private autoNeutralSumL = new THREE.Vector3();
+  private autoNeutralCountL = 0;
+  private autoNeutralSumR = new THREE.Vector3();
+  private autoNeutralCountR = 0;
+  private calibratedManually = false;
+
+  private mappedLeft: ArmDirVec = { x: 0, y: -1, z: 0 };
+  private mappedRight: ArmDirVec = { x: 0, y: -1, z: 0 };
   private lastDrawLandmarks: LandmarkPoint[] | null = null;
 
   public isEnabled(): boolean {
@@ -166,13 +208,20 @@ export class ArmTracker {
 
   public setMirror(mirror: boolean): void {
     this.mirror = mirror;
-    this.updateMappedAngles();
+    this.updateMappedDirs();
   }
 
   public calibrate(): void {
-    if (this.rawLeft) this.neutralLeft = { ...this.rawLeft };
-    if (this.rawRight) this.neutralRight = { ...this.rawRight };
-    this.updateMappedAngles();
+    this.calibratedManually = true;
+    if (this.rawLeft) {
+      this.neutralLeft.copy(this.rawLeft).normalize();
+      this.autoNeutralCountL = AUTO_NEUTRAL_FRAMES;
+    }
+    if (this.rawRight) {
+      this.neutralRight.copy(this.rawRight).normalize();
+      this.autoNeutralCountR = AUTO_NEUTRAL_FRAMES;
+    }
+    this.updateMappedDirs();
   }
 
   public getState(): ArmTrackingState {
@@ -257,54 +306,65 @@ export class ArmTracker {
     this.lastInferMs = 0;
     this.rawLeft = null;
     this.rawRight = null;
-    this.filteredForwardLeft = 0;
-    this.filteredForwardRight = 0;
-    this.neutralLeft = {
-      elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
-      forward: DEFAULT_NEUTRAL_FORWARD_RAD,
-    };
-    this.neutralRight = {
-      elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
-      forward: DEFAULT_NEUTRAL_FORWARD_RAD,
-    };
-    this.mappedLeft = { x: 0, z: 0 };
-    this.mappedRight = { x: 0, z: 0 };
+    this.filteredFwdLeft = 0;
+    this.filteredFwdRight = 0;
+    this.hasFwdLeft = false;
+    this.hasFwdRight = false;
+    this.neutralLeft.copy(DEFAULT_NEUTRAL_CANON);
+    this.neutralRight.copy(DEFAULT_NEUTRAL_CANON);
+    this.autoNeutralSumL.set(0, 0, 0);
+    this.autoNeutralCountL = 0;
+    this.autoNeutralSumR.set(0, 0, 0);
+    this.autoNeutralCountR = 0;
+    this.calibratedManually = false;
+    this.mappedLeft = { x: 0, y: -1, z: 0 };
+    this.mappedRight = { x: 0, y: -1, z: 0 };
     this.lastDrawLandmarks = null;
   }
 
-  private updateMappedAngles(): void {
-    const deltaFor = (
-      raw: ArmAnglesRad | null,
-      neutral: ArmAnglesRad
-    ): ArmAnglesDeg => {
-      if (!raw) return { x: 0, z: 0 };
-      const deltaElevationRad = clamp(
-        raw.elevation - neutral.elevation,
-        MIN_DELTA_ELEVATION_RAD,
-        MAX_DELTA_ELEVATION_RAD
-      );
-      const deltaForwardRad = clamp(
-        raw.forward - neutral.forward,
-        MIN_DELTA_FORWARD_RAD,
-        MAX_DELTA_FORWARD_RAD
-      );
-      return {
-        x: radToDeg(deltaForwardRad),
-        z: radToDeg(deltaElevationRad),
-      };
-    };
-
-    const anatLeft = deltaFor(this.rawLeft, this.neutralLeft);
-    const anatRight = deltaFor(this.rawRight, this.neutralRight);
-
-    // Mirror ON matches face wink convention: screen-left follows 11/13/15, screen-right follows 12/14/16
-    if (this.mirror) {
-      this.mappedLeft = anatLeft;
-      this.mappedRight = anatRight;
+  private smoothForward(
+    vec: THREE.Vector3,
+    isLeft: boolean
+  ): THREE.Vector3 {
+    if (isLeft) {
+      this.filteredFwdLeft = this.hasFwdLeft
+        ? this.filteredFwdLeft + (vec.z - this.filteredFwdLeft) * FWD_SMOOTH_ALPHA
+        : vec.z;
+      this.hasFwdLeft = true;
+      vec.z = this.filteredFwdLeft;
     } else {
-      this.mappedLeft = anatRight;
-      this.mappedRight = anatLeft;
+      this.filteredFwdRight = this.hasFwdRight
+        ? this.filteredFwdRight + (vec.z - this.filteredFwdRight) * FWD_SMOOTH_ALPHA
+        : vec.z;
+      this.hasFwdRight = true;
+      vec.z = this.filteredFwdRight;
     }
+    return vec.normalize();
+  }
+
+  private updateMappedDirs(): void {
+    const relLeft = this.rawLeft
+      ? computeRelativeClampedDir(this.rawLeft, this.neutralLeft, this.tempQuat)
+      : DOWN_VEC.clone();
+    const relRight = this.rawRight
+      ? computeRelativeClampedDir(this.rawRight, this.neutralRight, this.tempQuat)
+      : DOWN_VEC.clone();
+
+    // Mirror ON matches face wink convention: screen-left (x < 0) follows 11/13/15, screen-right (x > 0) follows 12/14/16
+    const forScreenLeft = this.mirror ? relLeft : relRight;
+    const forScreenRight = this.mirror ? relRight : relLeft;
+
+    // Avatar space: +X screen right, +Y up, +Z forward toward camera
+    this.mappedLeft = {
+      x: -forScreenLeft.x,
+      y: forScreenLeft.y,
+      z: forScreenLeft.z,
+    };
+    this.mappedRight = {
+      x: forScreenRight.x,
+      y: forScreenRight.y,
+      z: forScreenRight.z,
+    };
   }
 
   public processFrame(
@@ -332,63 +392,60 @@ export class ArmTracker {
       this.lastDrawLandmarks = imagePts && imagePts.length > 16 ? imagePts : null;
 
       if (imagePts && imagePts.length > 16) {
-        const lShoulder = imagePts[11];
-        const rShoulder = imagePts[12];
-        const midShoulderX = (lShoulder.x + rShoulder.x) * 0.5;
         const videoAspect =
           videoEl.videoWidth > 0 && videoEl.videoHeight > 0
             ? videoEl.videoWidth / videoEl.videoHeight
             : 4 / 3;
 
-        const leftElev = computeArmElevationRad(
-          lShoulder,
-          imagePts[13],
-          imagePts[15],
-          midShoulderX,
+        const leftDir = extractCanonicalArmDir(
+          worldPts,
+          imagePts,
+          11,
+          13,
+          15,
           videoAspect
         );
-        const rightElev = computeArmElevationRad(
-          rShoulder,
-          imagePts[14],
-          imagePts[16],
-          midShoulderX,
+        const rightDir = extractCanonicalArmDir(
+          worldPts,
+          imagePts,
+          12,
+          14,
+          16,
           videoAspect
         );
 
-        const rawFwdLeft =
-          worldPts && worldPts.length > 16
-            ? computeArmForwardRad(worldPts[11], worldPts[13], worldPts[15])
-            : null;
-        const rawFwdRight =
-          worldPts && worldPts.length > 16
-            ? computeArmForwardRad(worldPts[12], worldPts[14], worldPts[16])
-            : null;
+        this.rawLeft = leftDir ? this.smoothForward(leftDir, true) : null;
+        this.rawRight = rightDir ? this.smoothForward(rightDir, false) : null;
 
-        if (rawFwdLeft !== null) {
-          this.filteredForwardLeft +=
-            (rawFwdLeft - this.filteredForwardLeft) * FORWARD_FILTER_ALPHA;
+        // Auto-capture resting downward pose over first few stable frames so resting arms stay flush
+        if (!this.calibratedManually) {
+          if (
+            this.rawLeft &&
+            this.autoNeutralCountL < AUTO_NEUTRAL_FRAMES &&
+            this.rawLeft.y < -0.35
+          ) {
+            this.autoNeutralSumL.add(this.rawLeft);
+            this.autoNeutralCountL++;
+            this.neutralLeft.copy(this.autoNeutralSumL).normalize();
+          }
+          if (
+            this.rawRight &&
+            this.autoNeutralCountR < AUTO_NEUTRAL_FRAMES &&
+            this.rawRight.y < -0.35
+          ) {
+            this.autoNeutralSumR.add(this.rawRight);
+            this.autoNeutralCountR++;
+            this.neutralRight.copy(this.autoNeutralSumR).normalize();
+          }
         }
-        if (rawFwdRight !== null) {
-          this.filteredForwardRight +=
-            (rawFwdRight - this.filteredForwardRight) * FORWARD_FILTER_ALPHA;
-        }
-
-        this.rawLeft =
-          leftElev !== null
-            ? { elevation: leftElev, forward: this.filteredForwardLeft }
-            : null;
-        this.rawRight =
-          rightElev !== null
-            ? { elevation: rightElev, forward: this.filteredForwardRight }
-            : null;
 
         this.hasPose = this.rawLeft !== null || this.rawRight !== null;
-        this.updateMappedAngles();
+        this.updateMappedDirs();
       } else {
         this.rawLeft = null;
         this.rawRight = null;
         this.hasPose = false;
-        this.updateMappedAngles();
+        this.updateMappedDirs();
       }
     }
 
@@ -422,7 +479,7 @@ export class ArmTracker {
       const s = landmarks[iShoulder];
       const e = landmarks[iElbow];
       const wr = landmarks[iWrist];
-      if (!isLandmarkUsable(s, false) || !isLandmarkUsable(e, true)) return;
+      if (!isImageLandmarkUsable(s, false) || !isImageLandmarkUsable(e, true)) return;
 
       const sp = toPx(s);
       const ep = toPx(e);
@@ -431,7 +488,7 @@ export class ArmTracker {
       ctx.beginPath();
       ctx.moveTo(sp.x, sp.y);
       ctx.lineTo(ep.x, ep.y);
-      if (isLandmarkUsable(wr, true)) {
+      if (isImageLandmarkUsable(wr, true)) {
         const wp = toPx(wr);
         ctx.lineTo(wp.x, wp.y);
       }

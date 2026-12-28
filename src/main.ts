@@ -207,6 +207,25 @@ function runControlMode(): void {
     <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview">×</button>
   </div>
 
+  <div id="part-hover-tooltip" class="part-tooltip" hidden>
+    <span id="part-hover-name" class="part-tooltip-name mono"></span>
+    <span id="part-hover-badge" class="part-badge"></span>
+  </div>
+
+  <div id="part-popover" class="part-popover" hidden>
+    <div class="part-popover-head">
+      <span id="part-popover-name" class="part-popover-name mono"></span>
+      <span id="part-popover-badge" class="part-badge"></span>
+    </div>
+    <div class="part-popover-actions">
+      <button class="part-pop-btn" type="button" data-assign-part="head">Head</button>
+      <button class="part-pop-btn" type="button" data-assign-part="body">Body</button>
+      <button class="part-pop-btn" type="button" data-assign-part="leftArm">Left Arm</button>
+      <button class="part-pop-btn" type="button" data-assign-part="rightArm">Right Arm</button>
+      <button class="part-pop-btn part-pop-hide" type="button" data-assign-part="hidden">Hide</button>
+    </div>
+  </div>
+
   <aside id="control-panel" class="panel">
     <header class="panel-header">
       <div class="brand">
@@ -417,9 +436,14 @@ function runControlMode(): void {
     <section id="rig-section" class="section" hidden>
       <div class="section-head">
         <span class="label">Segmentation</span>
-        <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
-          Guide
-        </button>
+        <div class="section-head-actions">
+          <button id="edit-parts-btn" class="mini-btn" type="button" aria-pressed="false">
+            Edit Parts
+          </button>
+          <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
+            Guide
+          </button>
+        </div>
       </div>
       <div class="slider-row">
         <div class="slider-header">
@@ -443,14 +467,9 @@ function runControlMode(): void {
           <span id="parts-summary" class="summary-pill mono">0H · 0B</span>
         </summary>
         <div class="collapsible-body">
-          <div class="parts-actions">
-            <button id="pick-mode-btn" class="mini-btn" type="button" aria-pressed="false">
-              Click Model
-            </button>
-            <button id="reset-parts-btn" class="mini-btn" type="button">
-              Reset Auto
-            </button>
-          </div>
+          <button id="reset-parts-btn" class="mini-btn mini-btn-tall" type="button">
+            Reset Parts
+          </button>
           <div id="parts-list" class="parts-list"></div>
         </div>
       </details>
@@ -606,13 +625,23 @@ function runControlMode(): void {
   const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
 
   const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
+  const editPartsBtn = document.querySelector<HTMLButtonElement>('#edit-parts-btn')!;
   const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
   const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
   const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
   const partsSummary = document.querySelector<HTMLSpanElement>('#parts-summary')!;
-  const pickModeBtn = document.querySelector<HTMLButtonElement>('#pick-mode-btn')!;
   const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
   const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
+
+  const partHoverTooltip = document.querySelector<HTMLDivElement>('#part-hover-tooltip')!;
+  const partHoverName = document.querySelector<HTMLSpanElement>('#part-hover-name')!;
+  const partHoverBadge = document.querySelector<HTMLSpanElement>('#part-hover-badge')!;
+  const partPopover = document.querySelector<HTMLDivElement>('#part-popover')!;
+  const partPopoverName = document.querySelector<HTMLSpanElement>('#part-popover-name')!;
+  const partPopoverBadge = document.querySelector<HTMLSpanElement>('#part-popover-badge')!;
+  const partPopoverButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-assign-part]')
+  );
 
   const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
   const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
@@ -672,7 +701,8 @@ function runControlMode(): void {
   let brightness = appSettings.brightness;
   let guideEnabled = false;
   let previewEnabled = appSettings.previewEnabled;
-  let pickModeEnabled = false;
+  let editPartsEnabled = false;
+  let selectedEditPartName: string | null = null;
   let isLoading = false;
   let isStartingWebcam = false;
   let lastStatusUpdateMs = 0;
@@ -880,19 +910,103 @@ function runControlMode(): void {
     scheduleSyncState(80);
   }
 
-  function setPickMode(enabled: boolean): void {
+  const PART_LABELS: Record<PartAssignment, string> = {
+    head: 'Head',
+    body: 'Body',
+    leftArm: 'Left Arm',
+    rightArm: 'Right Arm',
+    hidden: 'Hidden',
+  };
+
+  function closePartPopover(): void {
+    selectedEditPartName = null;
+    partPopover.hidden = true;
+    viewer.setSelectedHighlight(null);
+  }
+
+  function openPartPopover(partName: string, clientX: number, clientY: number): void {
+    if (!activeRig) return;
+    const info = activeRig.getPartInfo(partName);
+    if (!info) return;
+
+    selectedEditPartName = partName;
+    viewer.setSelectedHighlight(partName);
+    partHoverTooltip.hidden = true;
+
+    partPopoverName.textContent = partName;
+    partPopoverBadge.textContent = PART_LABELS[info.part];
+    partPopoverBadge.dataset.part = info.part;
+    for (const btn of partPopoverButtons) {
+      btn.classList.toggle('active', btn.dataset.assignPart === info.part);
+    }
+
+    partPopover.hidden = false;
+    const rect = partPopover.getBoundingClientRect();
+    const pad = 12;
+    let left = clientX + 12;
+    let top = clientY + 12;
+    if (left + rect.width + pad > window.innerWidth) {
+      left = Math.max(pad, clientX - rect.width - 12);
+    }
+    if (top + rect.height + pad > window.innerHeight) {
+      top = Math.max(pad, window.innerHeight - rect.height - pad);
+    }
+    partPopover.style.left = `${left}px`;
+    partPopover.style.top = `${top}px`;
+  }
+
+  function setEditPartsMode(enabled: boolean): void {
     if (enabled && activePinStep > 0) {
       cancelPinFace();
     }
-    pickModeEnabled = enabled;
-    pickModeBtn.classList.toggle('active', enabled);
-    pickModeBtn.setAttribute('aria-pressed', String(enabled));
-    viewer.setPickMode(enabled, (meshName) => {
-      if (!activeRig) return;
-      activeRig.togglePart(meshName);
-      syncRigUI();
-      persistCurrentAvatarProfileImmediate();
-      pushSyncStateImmediate();
+    editPartsEnabled = enabled;
+    editPartsBtn.classList.toggle('active', enabled);
+    editPartsBtn.setAttribute('aria-pressed', String(enabled));
+
+    if (!enabled) {
+      partHoverTooltip.hidden = true;
+      closePartPopover();
+      viewer.setEditPartsMode(false);
+      return;
+    }
+
+    viewer.setEditPartsMode(true, {
+      onHover: ({ partName, clientX, clientY }) => {
+        if (!editPartsEnabled || !partName || !activeRig || !partPopover.hidden) {
+          partHoverTooltip.hidden = true;
+          return;
+        }
+        const info = activeRig.getPartInfo(partName);
+        if (!info) {
+          partHoverTooltip.hidden = true;
+          return;
+        }
+        partHoverName.textContent = partName;
+        partHoverBadge.textContent = PART_LABELS[info.part];
+        partHoverBadge.dataset.part = info.part;
+        partHoverTooltip.hidden = false;
+
+        const rect = partHoverTooltip.getBoundingClientRect();
+        const pad = 10;
+        let left = clientX + 14;
+        let top = clientY + 14;
+        if (left + rect.width + pad > window.innerWidth) {
+          left = Math.max(pad, clientX - rect.width - 14);
+        }
+        if (top + rect.height + pad > window.innerHeight) {
+          top = Math.max(pad, clientY - rect.height - 14);
+        }
+        partHoverTooltip.style.left = `${left}px`;
+        partHoverTooltip.style.top = `${top}px`;
+      },
+      onSelect: ({ partName, clientX, clientY }) => {
+        if (!editPartsEnabled) return;
+        if (!partName) {
+          closePartPopover();
+          return;
+        }
+        openPartPopover(partName, clientX, clientY);
+      },
     });
   }
 
@@ -995,7 +1109,7 @@ function runControlMode(): void {
       return;
     }
 
-    setPickMode(false);
+    setEditPartsMode(false);
     activePinStep = 1;
     collectedPins = {};
     collectedIslandIds = {};
@@ -1163,8 +1277,12 @@ function runControlMode(): void {
     const headCount = parts.filter((p) => p.part === 'head').length;
     const leftCount = parts.filter((p) => p.part === 'leftArm').length;
     const rightCount = parts.filter((p) => p.part === 'rightArm').length;
-    const bodyCount = parts.length - headCount - leftCount - rightCount;
-    partsSummary.textContent = `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R`;
+    const hiddenCount = parts.filter((p) => p.part === 'hidden').length;
+    const bodyCount = parts.length - headCount - leftCount - rightCount - hiddenCount;
+    partsSummary.textContent =
+      hiddenCount > 0
+        ? `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R · ${hiddenCount}X`
+        : `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R`;
 
     viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
 
@@ -1186,6 +1304,7 @@ function runControlMode(): void {
         { value: 'body', label: 'Body' },
         { value: 'leftArm', label: 'Left Arm' },
         { value: 'rightArm', label: 'Right Arm' },
+        { value: 'hidden', label: 'Hidden' },
       ];
       for (const optDef of options) {
         const opt = document.createElement('option');
@@ -1365,8 +1484,8 @@ function runControlMode(): void {
         blinkR: anim.blinkR,
         mouthOpen: anim.mouthOpen,
         armTracking: armState !== null,
-        armL: armState?.left ?? { x: 0, z: 0 },
-        armR: armState?.right ?? { x: 0, z: 0 },
+        armL: armState?.left ?? { x: 0, y: -1, z: 0 },
+        armR: armState?.right ?? { x: 0, y: -1, z: 0 },
       });
     }
   });
@@ -1451,7 +1570,7 @@ function runControlMode(): void {
         faceSection.hidden = true;
       }
 
-      setPickMode(false);
+      setEditPartsMode(false);
       resetHeadRotationUI();
       syncRigUI();
       syncManualTestState();
@@ -1849,12 +1968,25 @@ function runControlMode(): void {
     scheduleSyncState(80);
   });
 
-  pickModeBtn.addEventListener('click', () => {
-    setPickMode(!pickModeEnabled);
+  editPartsBtn.addEventListener('click', () => {
+    setEditPartsMode(!editPartsEnabled);
   });
+
+  for (const btn of partPopoverButtons) {
+    btn.addEventListener('click', () => {
+      const part = btn.dataset.assignPart as PartAssignment | undefined;
+      if (!part || !activeRig || !selectedEditPartName) return;
+      activeRig.setPartOverride(selectedEditPartName, part);
+      syncRigUI();
+      persistCurrentAvatarProfileImmediate();
+      pushSyncStateImmediate();
+      closePartPopover();
+    });
+  }
 
   resetPartsBtn.addEventListener('click', () => {
     if (!activeRig) return;
+    closePartPopover();
     activeRig.resetOverrides();
     syncRigUI();
     persistCurrentAvatarProfileImmediate();
@@ -1921,9 +2053,15 @@ function runControlMode(): void {
   showPanelBtn.addEventListener('click', () => setPanelVisible(true));
 
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && activePinStep > 0) {
-      cancelPinFace();
-      return;
+    if (event.key === 'Escape') {
+      if (activePinStep > 0) {
+        cancelPinFace();
+        return;
+      }
+      if (editPartsEnabled) {
+        setEditPartsMode(false);
+        return;
+      }
     }
     const target = event.target as HTMLElement | null;
     if (

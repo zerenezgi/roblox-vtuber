@@ -31,6 +31,18 @@ export interface RegionPickResult {
   viewportRect: DOMRect;
 }
 
+export interface PartHoverEvent {
+  partName: string | null;
+  clientX: number;
+  clientY: number;
+}
+
+export interface PartSelectEvent {
+  partName: string | null;
+  clientX: number;
+  clientY: number;
+}
+
 interface PresetConfig {
   ambient: number;
   hemi: number;
@@ -169,8 +181,33 @@ export class AvatarViewer {
     full: { pos: [0, 3.0, 9.2], target: [0, 2.7, 0] },
   };
 
-  private pickMode = false;
-  private onMeshPick: ((meshName: string) => void) | null = null;
+  private editPartsMode = false;
+  private onPartHover: ((e: PartHoverEvent) => void) | null = null;
+  private onPartSelect: ((e: PartSelectEvent) => void) | null = null;
+  private hoveredPartName: string | null = null;
+  private selectedPartName: string | null = null;
+  private hoverHighlightMesh: THREE.Mesh | null = null;
+  private selectedHighlightMesh: THREE.Mesh | null = null;
+  private readonly hoverHighlightMat = new THREE.MeshBasicMaterial({
+    color: 0x60a5fa,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -2,
+    polygonOffsetUnits: -2,
+    side: THREE.DoubleSide,
+  });
+  private readonly selectedHighlightMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.36,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+    polygonOffsetUnits: -3,
+    side: THREE.DoubleSide,
+  });
   private regionPickTarget: THREE.Object3D | null = null;
   private onRegionPick: ((result: RegionPickResult) => void) | null = null;
   private regionPickColor = '#38bdf8';
@@ -259,6 +296,7 @@ export class AvatarViewer {
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.addEventListener('pointerleave', this.handlePointerLeave);
     this.animate();
   }
 
@@ -342,18 +380,97 @@ export class AvatarViewer {
     this.setCameraPose(pose);
   }
 
-  public setPickMode(enabled: boolean, onPick?: (meshName: string) => void): void {
-    this.pickMode = enabled;
-    this.onMeshPick = enabled && onPick ? onPick : null;
+  private findPartMesh(partName: string): THREE.Mesh | null {
+    if (!this.avatarRoot) return null;
+    let found: THREE.Mesh | null = null;
+    this.avatarRoot.traverse((obj) => {
+      if (found) return;
+      if (obj instanceof THREE.Mesh && !obj.userData.ignorePick) {
+        const name =
+          typeof obj.userData.partName === 'string'
+            ? obj.userData.partName
+            : obj.name;
+        if (name === partName) {
+          found = obj;
+        }
+      }
+    });
+    return found;
+  }
+
+  private detachOverlayMesh(kind: 'hover' | 'selected'): void {
+    const existing =
+      kind === 'hover' ? this.hoverHighlightMesh : this.selectedHighlightMesh;
+    if (existing) {
+      existing.removeFromParent();
+      if (kind === 'hover') {
+        this.hoverHighlightMesh = null;
+      } else {
+        this.selectedHighlightMesh = null;
+      }
+    }
+  }
+
+  private attachOverlayMesh(
+    kind: 'hover' | 'selected',
+    partName: string | null
+  ): void {
+    this.detachOverlayMesh(kind);
+    if (!partName) return;
+    const targetMesh = this.findPartMesh(partName);
+    if (!targetMesh || !targetMesh.visible) return;
+
+    const overlay = new THREE.Mesh(
+      targetMesh.geometry,
+      kind === 'hover' ? this.hoverHighlightMat : this.selectedHighlightMat
+    );
+    overlay.name = `__highlight_${kind}`;
+    overlay.userData.ignorePick = true;
+    overlay.userData.ignorePinPick = true;
+    overlay.renderOrder = kind === 'selected' ? 22 : 20;
+    targetMesh.add(overlay);
+
+    if (kind === 'hover') {
+      this.hoverHighlightMesh = overlay;
+    } else {
+      this.selectedHighlightMesh = overlay;
+    }
+  }
+
+  public setSelectedHighlight(partName: string | null): void {
+    this.selectedPartName = partName;
+    this.attachOverlayMesh('selected', partName);
+    // Avoid double-tinting if hovered mesh is already selected
+    if (this.hoveredPartName && this.hoveredPartName === partName) {
+      this.detachOverlayMesh('hover');
+    }
+  }
+
+  public setEditPartsMode(
+    enabled: boolean,
+    handlers?: {
+      onHover?: (e: PartHoverEvent) => void;
+      onSelect?: (e: PartSelectEvent) => void;
+    }
+  ): void {
+    this.editPartsMode = enabled;
+    this.onPartHover = enabled && handlers?.onHover ? handlers.onHover : null;
+    this.onPartSelect = enabled && handlers?.onSelect ? handlers.onSelect : null;
+
     if (enabled) {
       this.regionPickTarget = null;
       this.onRegionPick = null;
       this.isDraggingRegion = false;
       this.marqueeEl.hidden = true;
       this.controls.enabled = this.interactive;
+    } else {
+      this.hoveredPartName = null;
+      this.selectedPartName = null;
+      this.detachOverlayMesh('hover');
+      this.detachOverlayMesh('selected');
     }
-    this.renderer.domElement.style.cursor =
-      enabled || this.regionPickTarget ? 'crosshair' : '';
+
+    this.renderer.domElement.style.cursor = this.regionPickTarget ? 'crosshair' : '';
   }
 
   public getRenderer(): THREE.WebGLRenderer {
@@ -380,15 +497,13 @@ export class AvatarViewer {
     this.isDraggingRegion = false;
     this.marqueeEl.hidden = true;
     if (target) {
-      this.pickMode = false;
-      this.onMeshPick = null;
+      this.setEditPartsMode(false);
       this.controls.enabled = false;
       this.setRegionPickColor(color);
     } else {
       this.controls.enabled = this.interactive;
     }
-    this.renderer.domElement.style.cursor =
-      target || this.pickMode ? 'crosshair' : '';
+    this.renderer.domElement.style.cursor = target ? 'crosshair' : '';
   }
 
   public setFrameCallback(cb: ((dt: number) => void) | null): void {
@@ -399,6 +514,11 @@ export class AvatarViewer {
     root: THREE.Group,
     initialCamera: CameraPose | CameraPreset = 'bust'
   ): void {
+    this.hoveredPartName = null;
+    this.selectedPartName = null;
+    this.detachOverlayMesh('hover');
+    this.detachOverlayMesh('selected');
+
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);
@@ -507,25 +627,97 @@ export class AvatarViewer {
     }
   };
 
+  private raycastVisiblePartAt(clientX: number, clientY: number): string | null {
+    if (!this.avatarRoot) return null;
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.avatarRoot, true);
+
+    for (const hit of hits) {
+      if (
+        hit.object instanceof THREE.Mesh &&
+        hit.object.visible &&
+        !hit.object.userData.ignorePick
+      ) {
+        const name =
+          typeof hit.object.userData.partName === 'string'
+            ? hit.object.userData.partName
+            : hit.object.name;
+        if (name) return name;
+      }
+    }
+    return null;
+  }
+
   private handlePointerMove = (event: PointerEvent): void => {
-    if (!this.isDraggingRegion || !this.regionPickTarget) return;
-    const dx = event.clientX - this.pointerDownPos.x;
-    const dy = event.clientY - this.pointerDownPos.y;
-    if (Math.hypot(dx, dy) < 5) {
-      this.marqueeEl.hidden = true;
+    if (this.isDraggingRegion && this.regionPickTarget) {
+      const dx = event.clientX - this.pointerDownPos.x;
+      const dy = event.clientY - this.pointerDownPos.y;
+      if (Math.hypot(dx, dy) < 5) {
+        this.marqueeEl.hidden = true;
+        return;
+      }
+      const minX = Math.min(this.pointerDownPos.x, event.clientX);
+      const maxX = Math.max(this.pointerDownPos.x, event.clientX);
+      const minY = Math.min(this.pointerDownPos.y, event.clientY);
+      const maxY = Math.max(this.pointerDownPos.y, event.clientY);
+      this.marqueeEl.style.left = `${minX}px`;
+      this.marqueeEl.style.top = `${minY}px`;
+      this.marqueeEl.style.width = `${Math.max(1, maxX - minX)}px`;
+      this.marqueeEl.style.height = `${Math.max(1, maxY - minY)}px`;
+      this.marqueeEl.style.borderColor = this.regionPickColor;
+      this.marqueeEl.style.backgroundColor = `${this.regionPickColor}24`;
+      this.marqueeEl.hidden = false;
       return;
     }
-    const minX = Math.min(this.pointerDownPos.x, event.clientX);
-    const maxX = Math.max(this.pointerDownPos.x, event.clientX);
-    const minY = Math.min(this.pointerDownPos.y, event.clientY);
-    const maxY = Math.max(this.pointerDownPos.y, event.clientY);
-    this.marqueeEl.style.left = `${minX}px`;
-    this.marqueeEl.style.top = `${minY}px`;
-    this.marqueeEl.style.width = `${Math.max(1, maxX - minX)}px`;
-    this.marqueeEl.style.height = `${Math.max(1, maxY - minY)}px`;
-    this.marqueeEl.style.borderColor = this.regionPickColor;
-    this.marqueeEl.style.backgroundColor = `${this.regionPickColor}24`;
-    this.marqueeEl.hidden = false;
+
+    if (!this.editPartsMode || !this.avatarRoot) return;
+
+    // Hide hover highlight/tooltip while orbiting the camera
+    if (event.buttons !== 0) {
+      if (this.hoveredPartName !== null) {
+        this.hoveredPartName = null;
+        this.detachOverlayMesh('hover');
+        this.renderer.domElement.style.cursor = '';
+        this.onPartHover?.({
+          partName: null,
+          clientX: event.clientX,
+          clientY: event.clientY,
+        });
+      }
+      return;
+    }
+
+    const hitName = this.raycastVisiblePartAt(event.clientX, event.clientY);
+    if (hitName !== this.hoveredPartName) {
+      this.hoveredPartName = hitName;
+      this.attachOverlayMesh(
+        'hover',
+        hitName && hitName !== this.selectedPartName ? hitName : null
+      );
+      this.renderer.domElement.style.cursor = hitName ? 'pointer' : '';
+    }
+    this.onPartHover?.({
+      partName: hitName,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    });
+  };
+
+  private handlePointerLeave = (event: PointerEvent): void => {
+    if (!this.editPartsMode) return;
+    if (this.hoveredPartName !== null) {
+      this.hoveredPartName = null;
+      this.detachOverlayMesh('hover');
+      this.renderer.domElement.style.cursor = '';
+    }
+    this.onPartHover?.({
+      partName: null,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    });
   };
 
   private handlePointerCancel = (): void => {
@@ -594,7 +786,7 @@ export class AvatarViewer {
       return;
     }
 
-    if (!this.pickMode || !this.avatarRoot || !this.onMeshPick) {
+    if (!this.editPartsMode || !this.avatarRoot || !this.onPartSelect) {
       return;
     }
 
@@ -602,25 +794,12 @@ export class AvatarViewer {
     const dy = event.clientY - this.pointerDownPos.y;
     if (Math.hypot(dx, dy) >= 5) return;
 
-    const rect = this.renderer.domElement.getBoundingClientRect();
-    this.pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    this.pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-
-    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const hits = this.raycaster.intersectObject(this.avatarRoot, true);
-
-    for (const hit of hits) {
-      if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePick) {
-        const name =
-          typeof hit.object.userData.partName === 'string'
-            ? hit.object.userData.partName
-            : hit.object.name;
-        if (name) {
-          this.onMeshPick(name);
-          return;
-        }
-      }
-    }
+    const hitName = this.raycastVisiblePartAt(event.clientX, event.clientY);
+    this.onPartSelect({
+      partName: hitName,
+      clientX: event.clientX,
+      clientY: event.clientY,
+    });
   };
 
   private handleResize = (): void => {
@@ -650,7 +829,12 @@ export class AvatarViewer {
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.renderer.domElement.removeEventListener('pointerleave', this.handlePointerLeave);
     this.marqueeEl.remove();
+    this.detachOverlayMesh('hover');
+    this.detachOverlayMesh('selected');
+    this.hoverHighlightMat.dispose();
+    this.selectedHighlightMat.dispose();
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);

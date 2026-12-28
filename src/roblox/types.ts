@@ -56,7 +56,7 @@ export interface MeshGroupInfo {
   height: number;
 }
 
-export type PartAssignment = 'head' | 'body' | 'leftArm' | 'rightArm';
+export type PartAssignment = 'head' | 'body' | 'leftArm' | 'rightArm' | 'hidden';
 
 export interface RigPartInfo extends MeshGroupInfo {
   autoPart: PartAssignment;
