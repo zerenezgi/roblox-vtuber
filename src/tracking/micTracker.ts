@@ -24,6 +24,7 @@ export class MicTracker {
 
   private active = false;
   private selectedDeviceId = '';
+  private noiseSuppression = true;
   private threshold = 0.04;
   private gain = 1.0;
   private smoothedSpeaking = 0;
@@ -43,6 +44,14 @@ export class MicTracker {
 
   public setSelectedDeviceId(deviceId: string): void {
     this.selectedDeviceId = deviceId.trim();
+  }
+
+  public isNoiseSuppressionEnabled(): boolean {
+    return this.noiseSuppression;
+  }
+
+  public setNoiseSuppression(enabled: boolean): void {
+    this.noiseSuppression = enabled;
   }
 
   public setThreshold(value: number): void {
@@ -94,7 +103,7 @@ export class MicTracker {
 
     const baseAudio: MediaTrackConstraints = {
       echoCancellation: true,
-      noiseSuppression: true,
+      noiseSuppression: this.noiseSuppression,
       autoGainControl: true,
     };
 

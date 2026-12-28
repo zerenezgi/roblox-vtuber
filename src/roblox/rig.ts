@@ -25,6 +25,26 @@ export interface HeadSurfaceAnchor {
   overlayShellMesh: THREE.Mesh | null;
 }
 
+export interface AvatarFramingMetrics {
+  fullMinY: number;
+  fullMaxY: number;
+  fullHeight: number;
+  fullDepth: number;
+  fullCenterX: number;
+  fullCenterZ: number;
+  bodyMinY: number;
+  bodyMaxY: number;
+  bodyHeight: number;
+  headCenterX: number;
+  headCenterY: number;
+  headCenterZ: number;
+  headWidth: number;
+  headHeight: number;
+  headDepth: number;
+  headWithHairTopY: number;
+  neckY: number;
+}
+
 interface IndexedPart {
   name: string;
   mesh: THREE.Mesh;
@@ -242,6 +262,67 @@ export class AvatarRig {
       frontZ: combined.max.z,
       headMesh: bestMesh,
       overlayShellMesh,
+    };
+  }
+
+  public getFramingMetrics(): AvatarFramingMetrics {
+    const fullBox = new THREE.Box3();
+    const bodyCoreBox = new THREE.Box3();
+    let headMaxY = -Infinity;
+
+    for (const entry of this.parts) {
+      const b = new THREE.Box3(
+        new THREE.Vector3(entry.minX, entry.minY, entry.minZ),
+        new THREE.Vector3(entry.maxX, entry.maxY, entry.maxZ)
+      );
+      fullBox.union(b);
+      if (!entry.isHandle) {
+        bodyCoreBox.union(b);
+      }
+      if (this.getPartAssignment(entry) === 'head' && entry.maxY > headMaxY) {
+        headMaxY = entry.maxY;
+      }
+    }
+
+    if (fullBox.isEmpty()) {
+      fullBox.set(new THREE.Vector3(-1, 0, -1), new THREE.Vector3(1, this.totalHeight, 1));
+    }
+    if (bodyCoreBox.isEmpty()) {
+      bodyCoreBox.copy(fullBox);
+    }
+
+    const fullSize = fullBox.getSize(new THREE.Vector3());
+    const fullCenter = fullBox.getCenter(new THREE.Vector3());
+    const bodySize = bodyCoreBox.getSize(new THREE.Vector3());
+    const headAnchor = this.getHeadSurfaceAnchor();
+
+    // Clamp extreme tall ears/antennas/wings so they never push Close-up or Bust off-center
+    const rawHeadTop = Number.isFinite(headMaxY)
+      ? headMaxY
+      : headAnchor.centerY + headAnchor.height * 0.65;
+    const headWithHairTopY = Math.min(
+      Math.max(rawHeadTop, headAnchor.centerY + headAnchor.height * 0.5),
+      headAnchor.centerY + headAnchor.height * 1.15
+    );
+
+    return {
+      fullMinY: fullBox.min.y,
+      fullMaxY: fullBox.max.y,
+      fullHeight: Math.max(fullSize.y, 1),
+      fullDepth: Math.max(fullSize.z, 0.4),
+      fullCenterX: fullCenter.x,
+      fullCenterZ: fullCenter.z,
+      bodyMinY: bodyCoreBox.min.y,
+      bodyMaxY: bodyCoreBox.max.y,
+      bodyHeight: Math.max(bodySize.y, 1),
+      headCenterX: headAnchor.centerX,
+      headCenterY: headAnchor.centerY,
+      headCenterZ: headAnchor.centerZ,
+      headWidth: headAnchor.width,
+      headHeight: headAnchor.height,
+      headDepth: headAnchor.depth,
+      headWithHairTopY,
+      neckY: this.getNeckY(),
     };
   }
 

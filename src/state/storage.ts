@@ -17,6 +17,7 @@ export interface AppSettings {
   idleSway: boolean;
   armSway: number;
   micDeviceId: string;
+  noiseSuppression: boolean;
   micThreshold: number;
   micBounce: number;
   onboardingDone: boolean;
@@ -49,6 +50,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   idleSway: true,
   armSway: 1.0,
   micDeviceId: '',
+  noiseSuppression: true,
   micThreshold: 0.04,
   micBounce: 1.0,
   onboardingDone: false,
@@ -151,6 +153,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.micDeviceId === 'string'
           ? parsed.micDeviceId.trim()
           : DEFAULT_APP_SETTINGS.micDeviceId,
+      noiseSuppression:
+        typeof parsed.noiseSuppression === 'boolean'
+          ? parsed.noiseSuppression
+          : DEFAULT_APP_SETTINGS.noiseSuppression,
       micThreshold:
         typeof parsed.micThreshold === 'number' && Number.isFinite(parsed.micThreshold)
           ? clamp(parsed.micThreshold, 0.01, 0.25)

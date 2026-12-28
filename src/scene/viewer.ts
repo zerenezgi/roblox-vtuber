@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { AvatarFramingMetrics } from '../roblox/rig';
 
 export type BackgroundMode =
   | 'paper'
@@ -432,7 +433,8 @@ export class AvatarViewer {
 
   public setAvatar(
     root: THREE.Group,
-    initialCamera: CameraPose | CameraPreset = 'bust'
+    initialCamera: CameraPose | CameraPreset = 'bust',
+    framingMetrics?: AvatarFramingMetrics
   ): void {
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
@@ -443,7 +445,7 @@ export class AvatarViewer {
     this.avatarRoot = root;
     this.scene.add(root);
 
-    this.computeFraming(root);
+    this.computeFraming(root, framingMetrics);
     if (typeof initialCamera === 'string') {
       this.setCameraPreset(initialCamera);
     } else {
@@ -452,36 +454,93 @@ export class AvatarViewer {
     this.syncNeckGuideVisibility();
   }
 
-  private computeFraming(root: THREE.Group): void {
-    root.updateMatrixWorld(true);
-    const box = new THREE.Box3().setFromObject(root);
-    const size = box.getSize(new THREE.Vector3());
-    const center = box.getCenter(new THREE.Vector3());
+  public updateFraming(
+    metrics: AvatarFramingMetrics,
+    activePreset?: CameraPreset | null
+  ): void {
+    if (!this.avatarRoot) return;
+    this.computeFraming(this.avatarRoot, metrics);
+    if (activePreset) {
+      this.setCameraPreset(activePreset);
+    }
+  }
 
-    const h = Math.max(size.y, 1);
+  private computeFraming(root: THREE.Group, metrics?: AvatarFramingMetrics): void {
+    root.updateMatrixWorld(true);
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
     const tanHalfFov = Math.tan(fovRad / 2);
-    const depthPad = size.z * 0.45;
 
-    const makePreset = (
-      visibleHeightRatio: number,
-      targetYRatio: number,
-      posYOffsetRatio: number
-    ): CameraPose => {
-      const visibleH = h * visibleHeightRatio;
-      const targetY = box.min.y + h * targetYRatio;
-      const distance = visibleH / (2 * tanHalfFov) + depthPad;
-      return {
-        pos: [center.x, targetY + h * posYOffsetRatio, center.z + distance],
-        target: [center.x, targetY, center.z],
+    if (metrics) {
+      const m = metrics;
+
+      // Close-up: centered on actual head core, balanced for hair/headwear without tall spikes
+      const closeTargetY = m.headCenterY - m.headHeight * 0.04;
+      const closeTopNeeded = Math.max(m.headWithHairTopY - closeTargetY, m.headHeight * 0.85);
+      const closeBottomNeeded = Math.max(
+        closeTargetY - (m.neckY - m.headHeight * 0.55),
+        m.headHeight * 0.85
+      );
+      const closeVisibleH = Math.max(
+        (closeTopNeeded + closeBottomNeeded) * 1.25,
+        m.headHeight * 2.55,
+        m.bodyHeight * 0.44
+      );
+      const closeDist =
+        closeVisibleH / (2 * tanHalfFov) + Math.max(m.headDepth * 0.6, m.fullDepth * 0.35);
+
+      // Bust: anchored just below neck line, scaled to head+hair span and body height
+      const bustTargetY = m.neckY - m.bodyHeight * 0.04;
+      const bustTopSpan = Math.max(m.headWithHairTopY - bustTargetY, m.headHeight * 1.35);
+      const bustVisibleH = Math.max(bustTopSpan * 2.25, m.bodyHeight * 0.68);
+      const bustDist = bustVisibleH / (2 * tanHalfFov) + m.fullDepth * 0.45;
+
+      // Full: fits complete avatar bounding box (including accessories) cleanly
+      const fullTargetY = m.fullMinY + m.fullHeight * 0.5;
+      const fullVisibleH = m.fullHeight * 1.24;
+      const fullDist = fullVisibleH / (2 * tanHalfFov) + m.fullDepth * 0.45;
+
+      this.cameraPresets = {
+        closeup: {
+          pos: [m.headCenterX, closeTargetY + closeVisibleH * 0.02, m.headCenterZ + closeDist],
+          target: [m.headCenterX, closeTargetY, m.headCenterZ],
+        },
+        bust: {
+          pos: [m.headCenterX, bustTargetY + bustVisibleH * 0.03, m.headCenterZ + bustDist],
+          target: [m.headCenterX, bustTargetY, m.headCenterZ],
+        },
+        full: {
+          pos: [m.fullCenterX, fullTargetY + m.fullHeight * 0.03, m.fullCenterZ + fullDist],
+          target: [m.fullCenterX, fullTargetY, m.fullCenterZ],
+        },
       };
-    };
+    } else {
+      const box = new THREE.Box3().setFromObject(root);
+      const size = box.getSize(new THREE.Vector3());
+      const center = box.getCenter(new THREE.Vector3());
 
-    this.cameraPresets = {
-      bust: makePreset(0.68, 0.72, 0.02),
-      closeup: makePreset(0.46, 0.82, 0.01),
-      full: makePreset(1.28, 0.5, 0.04),
-    };
+      const h = Math.max(size.y, 1);
+      const depthPad = size.z * 0.45;
+
+      const makePreset = (
+        visibleHeightRatio: number,
+        targetYRatio: number,
+        posYOffsetRatio: number
+      ): CameraPose => {
+        const visibleH = h * visibleHeightRatio;
+        const targetY = box.min.y + h * targetYRatio;
+        const distance = visibleH / (2 * tanHalfFov) + depthPad;
+        return {
+          pos: [center.x, targetY + h * posYOffsetRatio, center.z + distance],
+          target: [center.x, targetY, center.z],
+        };
+      };
+
+      this.cameraPresets = {
+        bust: makePreset(0.68, 0.72, 0.02),
+        closeup: makePreset(0.46, 0.82, 0.01),
+        full: makePreset(1.28, 0.5, 0.04),
+      };
+    }
 
     const bust = this.cameraPresets.bust;
     this.defaultTarget.set(bust.target[0], bust.target[1], bust.target[2]);

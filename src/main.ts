@@ -202,7 +202,7 @@ function runOverlayMode(): void {
           ? 'bust'
           : state.camera;
 
-      viewer.setAvatar(result.root, initialCamera);
+      viewer.setAvatar(result.root, initialCamera, result.rig.getFramingMetrics());
       activeRig = result.rig;
       loadedUsername = result.user.name.toLowerCase();
       loadingUsername = '';
@@ -348,6 +348,10 @@ function runControlMode(): void {
     <span class="rec-live-tag">REC</span>
     <span id="floating-rec-time" class="mono">00:00</span>
     <button id="floating-rec-stop-btn" class="floating-rec-stop" type="button">Stop</button>
+  </div>
+
+  <div id="rec-countdown" class="rec-countdown" hidden aria-live="assertive">
+    <span id="rec-countdown-num" class="rec-countdown-num">3</span>
   </div>
 
   <div id="top-left-bar" class="top-left-bar">
@@ -763,6 +767,14 @@ function runControlMode(): void {
           <select id="mic-device-select" class="select" aria-label="Microphone input device" title="Microphone input device">
             <option value="">Default Microphone</option>
           </select>
+
+          <div class="section-head">
+            <span class="slider-label">Noise Suppression</span>
+            <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Noise suppression toggle">
+              <button class="seg-btn seg-btn-mini active" type="button" data-noise-mode="on">On</button>
+              <button class="seg-btn seg-btn-mini" type="button" data-noise-mode="off">Off</button>
+            </div>
+          </div>
         </section>
 
         <section class="section-block">
@@ -953,6 +965,9 @@ function runControlMode(): void {
   const armSwayValue = document.querySelector<HTMLSpanElement>('#arm-sway-value')!;
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
   const micDeviceSelect = document.querySelector<HTMLSelectElement>('#mic-device-select')!;
+  const noiseModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-noise-mode]')
+  );
   const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
   const micThresholdMark = document.querySelector<HTMLDivElement>('#mic-threshold-mark')!;
   const micThresholdSlider = document.querySelector<HTMLInputElement>('#mic-threshold-slider')!;
@@ -1012,6 +1027,8 @@ function runControlMode(): void {
   const floatingRecPill = document.querySelector<HTMLDivElement>('#floating-rec-pill')!;
   const floatingRecTime = document.querySelector<HTMLSpanElement>('#floating-rec-time')!;
   const floatingRecStopBtn = document.querySelector<HTMLButtonElement>('#floating-rec-stop-btn')!;
+  const recCountdownEl = document.querySelector<HTMLDivElement>('#rec-countdown')!;
+  const recCountdownNum = document.querySelector<HTMLSpanElement>('#rec-countdown-num')!;
 
   const allSliders = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[type="range"].slider')
@@ -1936,7 +1953,15 @@ function runControlMode(): void {
   previewBtn.classList.toggle('active', previewEnabled);
   previewBtn.setAttribute('aria-pressed', String(previewEnabled));
 
+  function syncNoiseSuppressionButtons(enabled: boolean): void {
+    for (const btn of noiseModeButtons) {
+      btn.classList.toggle('active', btn.dataset.noiseMode === (enabled ? 'on' : 'off'));
+    }
+  }
+
   micTracker.setSelectedDeviceId(appSettings.micDeviceId);
+  micTracker.setNoiseSuppression(appSettings.noiseSuppression);
+  syncNoiseSuppressionButtons(appSettings.noiseSuppression);
   micTracker.setThreshold(appSettings.micThreshold);
   const thrPct = Math.round(appSettings.micThreshold * 100);
   micThresholdSlider.value = String(thrPct);
@@ -2084,10 +2109,7 @@ function runControlMode(): void {
 
       const profile = loadAvatarProfile(result.user.name);
       const initialCamera =
-        profile?.cameraPose ?? profile?.cameraPreset ?? 'bust';
-
-      viewer.setAvatar(result.root, initialCamera);
-      syncCameraPresetButtons(profile ? profile.cameraPreset : 'bust');
+        profile?.cameraPreset ?? profile?.cameraPose ?? 'bust';
 
       activeRig = result.rig;
       activeUsername = result.user.name;
@@ -2098,6 +2120,9 @@ function runControlMode(): void {
       neckSlider.value = neckRatio.toFixed(2);
       neckValue.textContent = `${Math.round(neckRatio * 100)}%`;
       updateSliderFill(neckSlider);
+
+      viewer.setAvatar(result.root, initialCamera, activeRig.getFramingMetrics());
+      syncCameraPresetButtons(profile ? profile.cameraPreset : 'bust');
 
       const initialFaceEnabled = profile?.faceRigEnabled ?? true;
       syncFaceModeButtons(initialFaceEnabled);
@@ -2462,6 +2487,43 @@ function runControlMode(): void {
     }
   });
 
+  for (const btn of noiseModeButtons) {
+    btn.addEventListener('click', async () => {
+      const next = btn.dataset.noiseMode === 'on';
+      if (next === micTracker.isNoiseSuppressionEnabled()) return;
+      micTracker.setNoiseSuppression(next);
+      syncNoiseSuppressionButtons(next);
+      appSettings.noiseSuppression = next;
+      saveAppSettings(appSettings);
+
+      if (
+        !micTracker.isActive() ||
+        isSwitchingMic ||
+        videoRecorder.isRecording() ||
+        countdownTimer !== null
+      ) {
+        return;
+      }
+
+      isSwitchingMic = true;
+      micBtn.disabled = true;
+      micDeviceSelect.disabled = true;
+      try {
+        await micTracker.start(selectedMicDeviceId);
+        await refreshMicDevices(false);
+        setStatus(`Noise Suppression ${next ? 'enabled' : 'disabled'}.`, 'ok');
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : 'Failed to update microphone settings.';
+        setStatus(message, 'error');
+      } finally {
+        isSwitchingMic = false;
+        micBtn.disabled = false;
+        micDeviceSelect.disabled = false;
+      }
+    });
+  }
+
   micThresholdSlider.addEventListener('input', () => {
     const pct = Number.parseFloat(micThresholdSlider.value);
     const val = pct / 100;
@@ -2725,6 +2787,21 @@ function runControlMode(): void {
     clearCustomBackgroundImage();
   });
 
+  let countdownTimer: number | null = null;
+  let countdownValue = 0;
+
+  const cancelCountdown = (): void => {
+    if (countdownTimer !== null) {
+      window.clearTimeout(countdownTimer);
+      countdownTimer = null;
+    }
+    countdownValue = 0;
+    recCountdownEl.hidden = true;
+    if (!videoRecorder.isRecording()) {
+      resetRecordingUI();
+    }
+  };
+
   const resetRecordingUI = (): void => {
     recordVideoBtn.classList.remove('is-recording');
     recordVideoLabel.textContent = 'Start Recording';
@@ -2734,12 +2811,7 @@ function runControlMode(): void {
     floatingRecPill.hidden = true;
   };
 
-  recordVideoBtn.addEventListener('click', () => {
-    if (videoRecorder.isRecording()) {
-      videoRecorder.stop();
-      return;
-    }
-
+  const beginRecordingNow = (): void => {
     try {
       videoRecorder.start({
         canvas: viewer.getRenderer().domElement,
@@ -2765,6 +2837,41 @@ function runControlMode(): void {
         err instanceof Error ? err.message : 'Failed to start video recording.';
       setStatus(message, 'error');
     }
+  };
+
+  const stepCountdown = (): void => {
+    recCountdownNum.textContent = String(countdownValue);
+    // Restart crisp pop animation cleanly
+    recCountdownNum.classList.remove('pop');
+    void recCountdownNum.offsetWidth;
+    recCountdownNum.classList.add('pop');
+    recCountdownEl.hidden = false;
+    recordVideoLabel.textContent = 'Cancel';
+
+    countdownTimer = window.setTimeout(() => {
+      countdownTimer = null;
+      countdownValue -= 1;
+      if (countdownValue > 0) {
+        stepCountdown();
+      } else {
+        recCountdownEl.hidden = true;
+        beginRecordingNow();
+      }
+    }, 900);
+  };
+
+  recordVideoBtn.addEventListener('click', () => {
+    if (videoRecorder.isRecording()) {
+      videoRecorder.stop();
+      return;
+    }
+    if (countdownTimer !== null) {
+      cancelCountdown();
+      return;
+    }
+
+    countdownValue = 3;
+    stepCountdown();
   });
 
   floatingRecStopBtn.addEventListener('click', () => {
@@ -2845,6 +2952,10 @@ function runControlMode(): void {
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
+      if (countdownTimer !== null) {
+        cancelCountdown();
+        return;
+      }
       if (!aboutModal.hidden) {
         closeAboutModal();
         return;
@@ -2881,6 +2992,7 @@ function runControlMode(): void {
       bgImageObjectUrl = null;
     }
     cancelPinFace();
+    cancelCountdown();
     videoRecorder.dispose();
     controlSync.dispose();
     activeFaceRig?.dispose();
