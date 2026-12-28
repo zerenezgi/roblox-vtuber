@@ -16,7 +16,6 @@ export interface AppSettings {
   previewEnabled: boolean;
   idleSway: boolean;
   armSway: number;
-  reactionsEnabled: boolean;
   micDeviceId: string;
   noiseSuppression: boolean;
   micThreshold: number;
@@ -50,7 +49,6 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   previewEnabled: true,
   idleSway: true,
   armSway: 1.0,
-  reactionsEnabled: true,
   micDeviceId: '',
   noiseSuppression: true,
   micThreshold: 0.04,
@@ -151,10 +149,6 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.armSway === 'number' && Number.isFinite(parsed.armSway)
           ? clamp(parsed.armSway, 0, 1)
           : DEFAULT_APP_SETTINGS.armSway,
-      reactionsEnabled:
-        typeof parsed.reactionsEnabled === 'boolean'
-          ? parsed.reactionsEnabled
-          : DEFAULT_APP_SETTINGS.reactionsEnabled,
       micDeviceId:
         typeof parsed.micDeviceId === 'string'
           ? parsed.micDeviceId.trim()

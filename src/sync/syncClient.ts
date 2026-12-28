@@ -5,7 +5,6 @@ import type {
   FaceRigSettings,
 } from '../roblox/faceRig';
 import type { CameraPose, LightingPreset } from '../scene/viewer';
-import type { ReactionType } from '../scene/reactionSprites';
 
 export interface SyncStatePacket {
   username: string;
@@ -14,7 +13,6 @@ export interface SyncStatePacket {
   neckRatio: number;
   idleSway: boolean;
   armSway?: number;
-  reactionsEnabled?: boolean;
   faceRigEnabled: boolean;
   faceRigSettings: FaceRigSettings;
   faceMode?: FaceRigMode;
@@ -45,8 +43,6 @@ export interface SyncFramePacket {
   blinkL: number;
   blinkR: number;
   mouthOpen: number;
-  reactionId?: number;
-  reactionType?: ReactionType;
 }
 
 type SyncMessage =
