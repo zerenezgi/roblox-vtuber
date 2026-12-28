@@ -7,6 +7,7 @@ export type LightingPreset = 'bright' | 'soft';
 export interface SurfacePickHit {
   point: THREE.Vector3;
   uv: THREE.Vector2 | null;
+  object: THREE.Object3D;
 }
 
 interface PresetConfig {
@@ -375,12 +376,16 @@ export class AvatarViewer {
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
 
     if (this.pointPickTarget && this.onPointPick) {
-      const hits = this.raycaster.intersectObject(this.pointPickTarget, false);
-      if (hits.length > 0) {
-        this.onPointPick({
-          point: hits[0].point.clone(),
-          uv: hits[0].uv ? hits[0].uv.clone() : null,
-        });
+      const hits = this.raycaster.intersectObject(this.pointPickTarget, true);
+      for (const hit of hits) {
+        if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePinPick) {
+          this.onPointPick({
+            point: hit.point.clone(),
+            uv: hit.uv ? hit.uv.clone() : null,
+            object: hit.object,
+          });
+          return;
+        }
       }
       return;
     }

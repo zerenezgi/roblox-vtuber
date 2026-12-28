@@ -157,7 +157,7 @@ app.innerHTML = `
         <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
           Show Boxes
         </button>
-        <span class="subtle-note">2D Canvas Box Scale</span>
+        <span id="face-mode-label" class="subtle-note">3D Island Scale</span>
       </div>
 
       <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
@@ -365,6 +365,7 @@ const faceModeButtons = Array.from(
 );
 const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
 const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
+const faceModeLabel = document.querySelector<HTMLSpanElement>('#face-mode-label')!;
 const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
 const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
 const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
@@ -417,6 +418,7 @@ let faceRigEnabled = true;
 let showFaceBoxes = false;
 let activePinStep: 0 | 1 | 2 | 3 = 0;
 let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
+let collectedIslandIds: Partial<{ leftEye: number; rightEye: number; mouth: number }> = {};
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -501,6 +503,7 @@ function updateFaceSourcePill(source: FaceAnchors['source']): void {
 function cancelPinFace(): void {
   activePinStep = 0;
   collectedPins = {};
+  collectedIslandIds = {};
   pinGuide.hidden = true;
   pinFaceBtn.classList.remove('btn-active');
   viewer.setPointPickTarget(null);
@@ -519,6 +522,7 @@ function startPinFace(): void {
   setPickMode(false);
   activePinStep = 1;
   collectedPins = {};
+  collectedIslandIds = {};
   pinGuide.hidden = false;
   pinStepText.textContent = '1/3 Click Left Eye';
   pinFaceBtn.classList.add('btn-active');
@@ -531,22 +535,78 @@ function startPinFace(): void {
 
   viewer.setPointPickTarget(headMesh, (hit) => {
     if (!activeFaceRig || !activeRig) return;
-    if (!hit.uv) {
-      setStatus('Clicked point has no UV coordinates.', 'error');
-      return;
-    }
     headMesh.updateMatrixWorld(true);
     const localPt = headMesh.worldToLocal(hit.point.clone());
-    const pin: FacePinPoint = {
-      point: { x: localPt.x, y: localPt.y, z: localPt.z },
-      uv: { u: hit.uv.x, v: hit.uv.y },
-    };
+    const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
 
     const markerPoints = () => ({
       leftEye: collectedPins.leftEye?.point,
       rightEye: collectedPins.rightEye?.point,
       mouth: collectedPins.mouth?.point,
     });
+
+    if (activeFaceRig.getMode() === '3d-islands') {
+      const islandId = activeFaceRig.pickIslandFromHit(localTuple, hit.object);
+      if (islandId === null) {
+        setStatus('Click directly on the eye or mouth piece.', 'error');
+        return;
+      }
+
+      const markerPin: FacePinPoint = {
+        point: localTuple,
+        uv: { u: 0.5, v: 0.5 },
+      };
+
+      if (activePinStep === 1) {
+        collectedIslandIds.leftEye = islandId;
+        collectedPins.leftEye = markerPin;
+        activeFaceRig.showPinMarkers(markerPoints());
+        activePinStep = 2;
+        pinStepText.textContent = '2/3 Click Right Eye';
+      } else if (activePinStep === 2) {
+        collectedIslandIds.rightEye = islandId;
+        collectedPins.rightEye = markerPin;
+        activeFaceRig.showPinMarkers(markerPoints());
+        activePinStep = 3;
+        pinStepText.textContent = '3/3 Click Mouth';
+      } else if (activePinStep === 3) {
+        collectedIslandIds.mouth = islandId;
+        collectedPins.mouth = markerPin;
+        activeFaceRig.showPinMarkers(markerPoints());
+        const rigRef = activeFaceRig;
+        const saved = rigRef.setPinnedIslands(
+          [collectedIslandIds.leftEye!],
+          [collectedIslandIds.rightEye!],
+          [collectedIslandIds.mouth]
+        );
+        updateFaceSourcePill(saved.source);
+        activePinStep = 0;
+        collectedPins = {};
+        collectedIslandIds = {};
+        pinGuide.hidden = true;
+        pinFaceBtn.classList.remove('btn-active');
+        viewer.setPointPickTarget(null);
+        rigRef.setPinningPaused(false);
+        activeRig.setHeadAccessoriesHidden(false);
+        window.setTimeout(() => {
+          if (activeFaceRig === rigRef && activePinStep === 0) {
+            rigRef.clearPinMarkers();
+          }
+        }, 500);
+        rigRef.triggerTestBlink();
+        setStatus('Face pieces saved for this username.', 'ok');
+      }
+      return;
+    }
+
+    if (!hit.uv) {
+      setStatus('Clicked point has no UV coordinates.', 'error');
+      return;
+    }
+    const pin: FacePinPoint = {
+      point: localTuple,
+      uv: { u: hit.uv.x, v: hit.uv.y },
+    };
 
     if (activePinStep === 1) {
       collectedPins.leftEye = pin;
@@ -570,6 +630,7 @@ function startPinFace(): void {
       updateFaceSourcePill(saved.source);
       activePinStep = 0;
       collectedPins = {};
+      collectedIslandIds = {};
       pinGuide.hidden = true;
       pinFaceBtn.classList.remove('btn-active');
       viewer.setPointPickTarget(null);
@@ -748,7 +809,10 @@ form.addEventListener('submit', async (event) => {
       faceRig.setEnabled(faceRigEnabled);
       faceRig.setPreviewCanvas(faceUvPreviewCanvas);
       faceRig.setShowBoxes(showFaceBoxes);
-      faceUvPreviewWrap.hidden = !showFaceBoxes;
+      const rigMode = faceRig.getMode();
+      faceModeLabel.textContent =
+        rigMode === '3d-islands' ? '3D Island Scale' : '2D Canvas Scale';
+      faceUvPreviewWrap.hidden = !(showFaceBoxes && rigMode === '2d-canvas');
       const settings = faceRig.getSettings();
       faceIntensitySlider.value = settings.intensity.toFixed(2);
       faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
@@ -920,7 +984,9 @@ showBoxesBtn.addEventListener('click', () => {
   showFaceBoxes = !showFaceBoxes;
   showBoxesBtn.classList.toggle('active', showFaceBoxes);
   showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
-  faceUvPreviewWrap.hidden = !showFaceBoxes;
+  faceUvPreviewWrap.hidden = !(
+    showFaceBoxes && activeFaceRig?.getMode() === '2d-canvas'
+  );
   activeFaceRig?.setShowBoxes(showFaceBoxes);
 });
 

@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { splitGeometryIntoIslands, type MeshIsland } from './meshIslands';
+
+export type FaceRigMode = '3d-islands' | '2d-canvas';
 
 export interface Vec3Tuple {
   x: number;
@@ -35,10 +38,13 @@ export interface FaceRigInput {
   micSpeaking: number;
 }
 
-interface StoredFaceDataV2 {
+interface StoredFaceDataV3 {
   leftEye?: FacePinPoint;
   rightEye?: FacePinPoint;
   mouth?: FacePinPoint;
+  leftIslandIds?: number[];
+  rightIslandIds?: number[];
+  mouthIslandIds?: number[];
   intensity?: number;
   restNarrow?: number;
 }
@@ -61,7 +67,14 @@ interface PixelRect {
   h: number;
 }
 
-const STORAGE_PREFIX = 'roblox-vtuber:face-pins:v2:';
+interface IslandAssignment {
+  leftIds: number[];
+  rightIds: number[];
+  mouthIds: number[];
+  source: 'saved' | 'auto' | 'default';
+}
+
+const STORAGE_PREFIX = 'roblox-vtuber:face-pins:v3:';
 const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
 const DEFAULT_INTENSITY = 1.0;
@@ -106,17 +119,17 @@ function isValidPin(
   );
 }
 
-function readStoredData(username: string): StoredFaceDataV2 | null {
+function readStoredData(username: string): StoredFaceDataV3 | null {
   try {
     const raw = window.localStorage.getItem(storageKey(username));
     if (!raw) return null;
-    return JSON.parse(raw) as StoredFaceDataV2;
+    return JSON.parse(raw) as StoredFaceDataV3;
   } catch {
     return null;
   }
 }
 
-function writeStoredData(username: string, data: StoredFaceDataV2): void {
+function writeStoredData(username: string, data: StoredFaceDataV3): void {
   try {
     window.localStorage.setItem(storageKey(username), JSON.stringify(data));
   } catch {
@@ -124,22 +137,57 @@ function writeStoredData(username: string, data: StoredFaceDataV2): void {
   }
 }
 
+function boxDistance(a: THREE.Box3, b: THREE.Box3): number {
+  const dx = Math.max(0, a.min.x - b.max.x, b.min.x - a.max.x);
+  const dy = Math.max(0, a.min.y - b.max.y, b.min.y - a.max.y);
+  const dz = Math.max(0, a.min.z - b.max.z, b.min.z - a.max.z);
+  return Math.sqrt(dx * dx + dy * dy + dz * dz);
+}
+
+function combinedCenterX(ids: number[], map: Map<number, MeshIsland>): number {
+  const box = new THREE.Box3();
+  for (const id of ids) {
+    const isl = map.get(id);
+    if (isl) box.union(isl.box);
+  }
+  return box.isEmpty() ? 0 : box.getCenter(new THREE.Vector3()).x;
+}
+
 /**
- * Paint-style 2D CanvasTexture face animation.
- * - Keeps 3D head geometry 100% original (zero vertex displacement from any angle).
- * - Computes the exact front-face UV crop directly from `headMesh` front normals (normal.z > 0.3).
- * - Flood-fills exact 2D pixel bounding boxes directly inside `frontUvRect` on `origCanvas`,
- *   then scales each box with `ctx.drawImage` and 1px edge border fills.
+ * Dual-mode procedural face rig:
+ * 1) `'3d-islands'` (UGC / Dynamic Head): splits disconnected 3D feature islands
+ *    (eyes, mouth) out of `headMesh` and scales them around their own pivots while
+ *    keeping the main `HeadBase` geometry and texture 100% untouched.
+ * 2) `'2d-canvas'` (Classic single-island decal heads): detects feature boxes inside
+ *    the front-face UV crop and scales them cleanly on a `CanvasTexture`.
  */
 export class ProceduralFaceRig {
   public readonly headMesh: THREE.Mesh;
 
+  private readonly mode: FaceRigMode;
   private readonly username: string;
   private readonly onAnchorsChanged?: (anchors: FaceAnchors) => void;
   private readonly headBox: THREE.Box3;
   private readonly headCenter: THREE.Vector3;
   private readonly headSize: THREE.Vector3;
 
+  // --- 3D Islands mode state ---
+  private readonly islandMap = new Map<number, MeshIsland>();
+  private readonly islandMeshes = new Map<number, THREE.Mesh>();
+  private readonly staticIslandsGroup = new THREE.Group();
+  private readonly leftEyePivot = new THREE.Group();
+  private readonly rightEyePivot = new THREE.Group();
+  private readonly mouthPivot = new THREE.Group();
+  private readonly debugWireframes: THREE.LineSegments[] = [];
+  private islandAssignment: IslandAssignment = {
+    leftIds: [],
+    rightIds: [],
+    mouthIds: [],
+    source: 'default',
+  };
+  private mouthBaseZ = 0;
+
+  // --- 2D Canvas fallback state ---
   private readonly frontUvMin = new THREE.Vector2(0, 0);
   private readonly frontUvMax = new THREE.Vector2(1, 1);
 
@@ -200,15 +248,399 @@ export class ProceduralFaceRig {
     this.username = username;
     this.onAnchorsChanged = onAnchorsChanged;
 
-    headMesh.geometry.computeBoundingBox();
-    this.headBox = headMesh.geometry.boundingBox?.clone() ?? new THREE.Box3();
-    this.headCenter = this.headBox.getCenter(new THREE.Vector3());
-    this.headSize = this.headBox.getSize(new THREE.Vector3());
+    const stored = readStoredData(username);
+    if (stored) {
+      if (typeof stored.intensity === 'number' && Number.isFinite(stored.intensity)) {
+        this.intensity = THREE.MathUtils.clamp(stored.intensity, 0.5, 2.0);
+      }
+      if (typeof stored.restNarrow === 'number' && Number.isFinite(stored.restNarrow)) {
+        this.restNarrow = THREE.MathUtils.clamp(stored.restNarrow, 0, 1.0);
+      }
+    }
 
+    // Attempt to split disconnected 3D feature islands from headMesh
+    const originalGeometry = headMesh.geometry;
+    const islands = splitGeometryIntoIslands(originalGeometry);
+
+    console.log('[face-rig] islands:', {
+      totalIslands: islands.length,
+      list: islands.map((isl) => ({
+        id: isl.id,
+        tris: isl.triCount,
+        center: [
+          Number(isl.center.x.toFixed(3)),
+          Number(isl.center.y.toFixed(3)),
+          Number(isl.center.z.toFixed(3)),
+        ],
+        size: [
+          Number(isl.size.x.toFixed(3)),
+          Number(isl.size.y.toFixed(3)),
+          Number(isl.size.z.toFixed(3)),
+        ],
+      })),
+    });
+
+    const headBase = islands.length > 0 ? islands[0] : null;
+    const frontCandidates = headBase
+      ? islands.filter(
+          (isl) =>
+            isl.id >= 1 &&
+            isl.center.z > headBase.center.z + headBase.size.z * 0.12 &&
+            isl.size.x < headBase.size.x * 0.65 &&
+            isl.size.y < headBase.size.y * 0.65
+        )
+      : [];
+
+    if (headBase && frontCandidates.length >= 2) {
+      this.mode = '3d-islands';
+      this.headBox = headBase.box.clone();
+      this.headCenter = headBase.center.clone();
+      this.headSize = headBase.size.clone();
+
+      // Keep main HeadBase geometry untouched and dispose original combined copy
+      this.headMesh.geometry = headBase.geometry;
+      originalGeometry.dispose();
+
+      this.staticIslandsGroup.name = 'face_static_islands';
+      this.leftEyePivot.name = 'face_left_eye_pivot';
+      this.rightEyePivot.name = 'face_right_eye_pivot';
+      this.mouthPivot.name = 'face_mouth_pivot';
+      this.headMesh.add(
+        this.staticIslandsGroup,
+        this.leftEyePivot,
+        this.rightEyePivot,
+        this.mouthPivot
+      );
+
+      for (let i = 1; i < islands.length; i++) {
+        const isl = islands[i];
+        this.islandMap.set(isl.id, isl);
+        const mesh = new THREE.Mesh(isl.geometry, this.headMesh.material);
+        mesh.name = `face_island_${isl.id}`;
+        mesh.userData.islandId = isl.id;
+        // Let part-assignment clicks fall through to headMesh (Player6)
+        mesh.userData.ignorePick = true;
+        this.islandMeshes.set(isl.id, mesh);
+      }
+
+      const validIdList = (ids: number[] | undefined): number[] => {
+        if (!Array.isArray(ids)) return [];
+        const unique = new Set<number>();
+        for (const id of ids) {
+          if (typeof id === 'number' && Number.isInteger(id) && this.islandMap.has(id)) {
+            unique.add(id);
+          }
+        }
+        return Array.from(unique);
+      };
+
+      const savedLeft = validIdList(stored?.leftIslandIds);
+      const savedRight = validIdList(stored?.rightIslandIds);
+      const savedMouth = validIdList(stored?.mouthIslandIds);
+
+      if (savedLeft.length > 0 && savedRight.length > 0 && savedMouth.length > 0) {
+        this.islandAssignment = {
+          leftIds: savedLeft,
+          rightIds: savedRight,
+          mouthIds: savedMouth,
+          source: 'saved',
+        };
+      } else {
+        this.islandAssignment = this.autoClassifyIslands(headBase, frontCandidates);
+      }
+
+      this.rebuildIslandPivots();
+      this.anchors = this.buildAnchorsFromIslands(this.islandAssignment.source);
+
+      console.log('[face-rig] mode: 3d-islands', {
+        source: this.islandAssignment.source,
+        leftIds: this.islandAssignment.leftIds,
+        rightIds: this.islandAssignment.rightIds,
+        mouthIds: this.islandAssignment.mouthIds,
+        staticIds: Array.from(this.islandMap.keys()).filter(
+          (id) =>
+            !this.islandAssignment.leftIds.includes(id) &&
+            !this.islandAssignment.rightIds.includes(id) &&
+            !this.islandAssignment.mouthIds.includes(id)
+        ),
+      });
+    } else {
+      // Classic single-island head -> dispose split copies and use 2D Canvas Box Scale
+      for (const isl of islands) {
+        isl.geometry.dispose();
+      }
+
+      this.mode = '2d-canvas';
+      headMesh.geometry.computeBoundingBox();
+      this.headBox = headMesh.geometry.boundingBox?.clone() ?? new THREE.Box3();
+      this.headCenter = this.headBox.getCenter(new THREE.Vector3());
+      this.headSize = this.headBox.getSize(new THREE.Vector3());
+
+      this.init2DFallback(stored);
+      console.log('[face-rig] mode: 2d-canvas (fallback)');
+    }
+
+    this.markerGroup.name = 'face_pin_markers';
+    this.headMesh.add(this.markerGroup);
+  }
+
+  private autoClassifyIslands(
+    headBase: MeshIsland,
+    frontCandidates: MeshIsland[]
+  ): IslandAssignment {
+    const headCx = headBase.center.x;
+    const headCy = headBase.center.y;
+    const headW = headBase.size.x;
+    const headH = headBase.size.y;
+
+    // 1. Mouth: largest lower-center front candidate
+    const mouthCands = frontCandidates
+      .filter(
+        (c) =>
+          Math.abs(c.center.x - headCx) < 0.16 * headW &&
+          c.center.y < headCy - 0.08 * headH
+      )
+      .sort((a, b) => b.triCount - a.triCount);
+
+    const mouthIds: number[] = [];
+    const mouthPrimary = mouthCands[0] ?? null;
+    if (mouthPrimary) {
+      mouthIds.push(mouthPrimary.id);
+      const mergeDist = 0.06 * headW;
+      for (const c of frontCandidates) {
+        if (c.id === mouthPrimary.id) continue;
+        if (c.center.y >= headCy - 0.04 * headH) continue;
+        if (boxDistance(c.box, mouthPrimary.box) <= mergeDist) {
+          mouthIds.push(c.id);
+        }
+      }
+    }
+
+    const mouthSet = new Set(mouthIds);
+    const remaining = frontCandidates.filter((c) => !mouthSet.has(c.id));
+
+    // 2. Primary eyes: best symmetric pair in eye band
+    const eyeBandMinY = headCy - 0.15 * headH;
+    const eyeBandMaxY = headCy + 0.25 * headH;
+    const leftCands = remaining.filter(
+      (c) =>
+        c.center.y >= eyeBandMinY &&
+        c.center.y <= eyeBandMaxY &&
+        c.center.x < headCx - 0.06 * headW
+    );
+    const rightCands = remaining.filter(
+      (c) =>
+        c.center.y >= eyeBandMinY &&
+        c.center.y <= eyeBandMaxY &&
+        c.center.x > headCx + 0.06 * headW
+    );
+
+    let leftPrimary: MeshIsland | null = null;
+    let rightPrimary: MeshIsland | null = null;
+    let bestScore = -Infinity;
+
+    for (const l of leftCands) {
+      for (const r of rightCands) {
+        const yDiffNorm = Math.abs(l.center.y - r.center.y) / Math.max(headH, 1e-4);
+        const lDistX = Math.abs(l.center.x - headCx);
+        const rDistX = Math.abs(r.center.x - headCx);
+        const xSymDiffNorm = Math.abs(lDistX - rDistX) / Math.max(headW, 1e-4);
+        const triScore = l.triCount + r.triCount;
+        const score = triScore - yDiffNorm * 220 - xSymDiffNorm * 160;
+        if (score > bestScore) {
+          bestScore = score;
+          leftPrimary = l;
+          rightPrimary = r;
+        }
+      }
+    }
+
+    if (!leftPrimary && leftCands.length > 0) {
+      leftPrimary = [...leftCands].sort((a, b) => b.triCount - a.triCount)[0];
+    }
+    if (!rightPrimary && rightCands.length > 0) {
+      rightPrimary = [...rightCands].sort((a, b) => b.triCount - a.triCount)[0];
+    }
+
+    const leftIds: number[] = leftPrimary ? [leftPrimary.id] : [];
+    const rightIds: number[] = rightPrimary ? [rightPrimary.id] : [];
+    const used = new Set<number>([...mouthIds, ...leftIds, ...rightIds]);
+
+    // 3. Merge nearby multi-piece eye parts WITHOUT grabbing eyebrows above the eye
+    const eyeMergeDist = 0.03 * headW;
+    const eyebrowGuard = 0.01 * headH;
+
+    for (const c of remaining) {
+      if (used.has(c.id)) continue;
+      const nearLeft =
+        leftPrimary !== null &&
+        c.center.y <= leftPrimary.box.max.y + eyebrowGuard &&
+        boxDistance(c.box, leftPrimary.box) <= eyeMergeDist;
+      const nearRight =
+        rightPrimary !== null &&
+        c.center.y <= rightPrimary.box.max.y + eyebrowGuard &&
+        boxDistance(c.box, rightPrimary.box) <= eyeMergeDist;
+
+      if (nearLeft && nearRight && leftPrimary && rightPrimary) {
+        if (
+          boxDistance(c.box, leftPrimary.box) <= boxDistance(c.box, rightPrimary.box)
+        ) {
+          leftIds.push(c.id);
+        } else {
+          rightIds.push(c.id);
+        }
+        used.add(c.id);
+      } else if (nearLeft) {
+        leftIds.push(c.id);
+        used.add(c.id);
+      } else if (nearRight) {
+        rightIds.push(c.id);
+        used.add(c.id);
+      }
+    }
+
+    const hasAny = leftIds.length > 0 || rightIds.length > 0 || mouthIds.length > 0;
+    return {
+      leftIds,
+      rightIds,
+      mouthIds,
+      source: hasAny ? 'auto' : 'default',
+    };
+  }
+
+  private clearDebugWireframes(): void {
+    for (const wire of this.debugWireframes) {
+      wire.removeFromParent();
+      wire.geometry.dispose();
+      if (wire.material instanceof THREE.Material) {
+        wire.material.dispose();
+      }
+    }
+    this.debugWireframes.length = 0;
+  }
+
+  private addDebugWireframe(
+    pivot: THREE.Group,
+    combinedBox: THREE.Box3,
+    color: number
+  ): void {
+    if (combinedBox.isEmpty()) return;
+    const size = combinedBox.getSize(new THREE.Vector3());
+    const center = combinedBox.getCenter(new THREE.Vector3());
+    const pad = 0.008;
+    const boxGeo = new THREE.BoxGeometry(
+      Math.max(size.x + pad * 2, 0.02),
+      Math.max(size.y + pad * 2, 0.02),
+      Math.max(size.z + pad * 2, 0.02)
+    );
+    const edges = new THREE.EdgesGeometry(boxGeo);
+    boxGeo.dispose();
+
+    const mat = new THREE.LineBasicMaterial({
+      color,
+      depthTest: false,
+      transparent: true,
+      opacity: 0.95,
+    });
+    const wire = new THREE.LineSegments(edges, mat);
+    wire.position.set(
+      center.x - pivot.position.x,
+      center.y - pivot.position.y,
+      center.z - pivot.position.z
+    );
+    wire.renderOrder = 50;
+    wire.visible = this.showBoxes;
+    wire.userData.ignorePinPick = true;
+    wire.userData.ignorePick = true;
+    pivot.add(wire);
+    this.debugWireframes.push(wire);
+  }
+
+  private rebuildIslandPivots(): void {
+    this.clearDebugWireframes();
+
+    // Detach all feature island meshes first
+    for (const mesh of this.islandMeshes.values()) {
+      mesh.removeFromParent();
+      mesh.position.set(0, 0, 0);
+    }
+
+    const leftSet = new Set(this.islandAssignment.leftIds);
+    const rightSet = new Set(this.islandAssignment.rightIds);
+    const mouthSet = new Set(this.islandAssignment.mouthIds);
+
+    const mountGroup = (
+      ids: number[],
+      pivot: THREE.Group,
+      pivotYMode: 'eye-lower' | 'center',
+      color: number
+    ): THREE.Box3 => {
+      const box = new THREE.Box3();
+      for (const id of ids) {
+        const isl = this.islandMap.get(id);
+        if (isl) box.union(isl.box);
+      }
+
+      if (box.isEmpty()) {
+        pivot.position.set(0, 0, 0);
+        pivot.scale.set(1, 1, 1);
+        return box;
+      }
+
+      const center = box.getCenter(new THREE.Vector3());
+      const size = box.getSize(new THREE.Vector3());
+      const pivotY =
+        pivotYMode === 'eye-lower' ? box.min.y + size.y * 0.25 : center.y;
+      pivot.position.set(center.x, pivotY, center.z);
+      pivot.scale.set(1, 1, 1);
+
+      for (const id of ids) {
+        const mesh = this.islandMeshes.get(id);
+        if (!mesh) continue;
+        mesh.position.set(-center.x, -pivotY, -center.z);
+        pivot.add(mesh);
+      }
+
+      this.addDebugWireframe(pivot, box, color);
+      return box;
+    };
+
+    mountGroup(this.islandAssignment.leftIds, this.leftEyePivot, 'eye-lower', 0x38bdf8);
+    mountGroup(this.islandAssignment.rightIds, this.rightEyePivot, 'eye-lower', 0x34d399);
+    const mouthBox = mountGroup(
+      this.islandAssignment.mouthIds,
+      this.mouthPivot,
+      'center',
+      0xfb7185
+    );
+    this.mouthBaseZ = mouthBox.isEmpty() ? 0 : mouthBox.getCenter(new THREE.Vector3()).z;
+
+    // Attach remaining islands untouched (eyebrows, accents, back details)
+    for (const [id, mesh] of this.islandMeshes.entries()) {
+      if (leftSet.has(id) || rightSet.has(id) || mouthSet.has(id)) continue;
+      mesh.position.set(0, 0, 0);
+      this.staticIslandsGroup.add(mesh);
+    }
+  }
+
+  private buildAnchorsFromIslands(source: FaceAnchors['source']): FaceAnchors {
+    const pt = (v: THREE.Vector3): FacePinPoint => ({
+      point: { x: v.x, y: v.y, z: v.z },
+      uv: { u: 0.5, v: 0.5 },
+    });
+    return {
+      leftEye: pt(this.leftEyePivot.position),
+      rightEye: pt(this.rightEyePivot.position),
+      mouth: pt(this.mouthPivot.position),
+      source,
+    };
+  }
+
+  private init2DFallback(stored: StoredFaceDataV3 | null): void {
     // Measure the front-facing (normal.z > 0.3) UV rectangle directly from headMesh
-    const posAttr = headMesh.geometry.getAttribute('position');
-    const normAttr = headMesh.geometry.getAttribute('normal');
-    const uvAttr = headMesh.geometry.getAttribute('uv');
+    const posAttr = this.headMesh.geometry.getAttribute('position');
+    const normAttr = this.headMesh.geometry.getAttribute('normal');
+    const uvAttr = this.headMesh.geometry.getAttribute('uv');
     let minU = Infinity;
     let maxU = -Infinity;
     let minV = Infinity;
@@ -229,7 +661,6 @@ export class ProceduralFaceRig {
       }
     }
 
-    // Fallback to full mesh UV bounds if front normals were unavailable
     if (frontCount < 6 && uvAttr && uvAttr.count > 0) {
       minU = Infinity;
       maxU = -Infinity;
@@ -251,10 +682,10 @@ export class ProceduralFaceRig {
     }
 
     // Clone every material on headMesh (handles both Material and Material[])
-    const isArray = Array.isArray(headMesh.material);
-    const rawList: THREE.Material[] = Array.isArray(headMesh.material)
-      ? headMesh.material
-      : [headMesh.material];
+    const isArray = Array.isArray(this.headMesh.material);
+    const rawList: THREE.Material[] = Array.isArray(this.headMesh.material)
+      ? this.headMesh.material
+      : [this.headMesh.material];
     const newList: THREE.Material[] = [];
 
     for (const rawMat of rawList) {
@@ -274,20 +705,7 @@ export class ProceduralFaceRig {
       }
     }
 
-    headMesh.material = isArray ? newList : newList[0];
-
-    this.markerGroup.name = 'face_pin_markers';
-    this.headMesh.add(this.markerGroup);
-
-    const stored = readStoredData(username);
-    if (stored) {
-      if (typeof stored.intensity === 'number' && Number.isFinite(stored.intensity)) {
-        this.intensity = THREE.MathUtils.clamp(stored.intensity, 0.5, 2.0);
-      }
-      if (typeof stored.restNarrow === 'number' && Number.isFinite(stored.restNarrow)) {
-        this.restNarrow = THREE.MathUtils.clamp(stored.restNarrow, 0, 1.0);
-      }
-    }
+    this.headMesh.material = isArray ? newList : newList[0];
 
     const pad = Math.max(this.headSize.length() * 0.25, 0.2);
     if (
@@ -307,6 +725,77 @@ export class ProceduralFaceRig {
       this.anchors = null;
       this.pendingAutoDetect = true;
     }
+  }
+
+  public getMode(): FaceRigMode {
+    return this.mode;
+  }
+
+  public pickIslandFromHit(
+    localPoint: Vec3Tuple,
+    hitObject: THREE.Object3D
+  ): number | null {
+    if (this.mode !== '3d-islands') return null;
+    const directId = hitObject.userData.islandId;
+    if (typeof directId === 'number' && directId >= 1 && this.islandMap.has(directId)) {
+      return directId;
+    }
+
+    const pt = new THREE.Vector3(localPoint.x, localPoint.y, localPoint.z);
+    const snapRadius = Math.max(this.headSize.x * 0.14, 0.08);
+    let bestId: number | null = null;
+    let bestDist = snapRadius;
+
+    for (const isl of this.islandMap.values()) {
+      const dist = isl.box.distanceToPoint(pt);
+      if (dist <= bestDist) {
+        bestDist = dist;
+        bestId = isl.id;
+      }
+    }
+    return bestId;
+  }
+
+  public setPinnedIslands(
+    leftIds: number[],
+    rightIds: number[],
+    mouthIds: number[]
+  ): FaceAnchors {
+    if (this.mode !== '3d-islands') {
+      return this.getAnchors() ?? this.buildAnchorsFromIslands('default');
+    }
+
+    const valid = (ids: number[]) =>
+      Array.from(new Set(ids.filter((id) => this.islandMap.has(id))));
+
+    const cleanMouth = valid(mouthIds);
+    const mouthSet = new Set(cleanMouth);
+    let cleanLeft = valid(leftIds).filter((id) => !mouthSet.has(id));
+    let cleanRight = valid(rightIds).filter((id) => !mouthSet.has(id));
+
+    if (
+      cleanLeft.length > 0 &&
+      cleanRight.length > 0 &&
+      combinedCenterX(cleanLeft, this.islandMap) >
+        combinedCenterX(cleanRight, this.islandMap)
+    ) {
+      const tmp = cleanLeft;
+      cleanLeft = cleanRight;
+      cleanRight = tmp;
+    }
+
+    this.islandAssignment = {
+      leftIds: cleanLeft,
+      rightIds: cleanRight,
+      mouthIds: cleanMouth,
+      source: 'saved',
+    };
+
+    this.rebuildIslandPivots();
+    this.anchors = this.buildAnchorsFromIslands('saved');
+    this.persistState();
+    this.onAnchorsChanged?.(this.getAnchors()!);
+    return this.getAnchors()!;
   }
 
   public setPreviewCanvas(canvas: HTMLCanvasElement | null): void {
@@ -333,29 +822,43 @@ export class ProceduralFaceRig {
   }
 
   private persistState(): void {
-    const data: StoredFaceDataV2 = {
+    const existing = readStoredData(this.username) ?? {};
+    const data: StoredFaceDataV3 = {
+      ...existing,
       intensity: this.intensity,
       restNarrow: this.restNarrow,
     };
-    if (this.anchors && this.anchors.source === 'saved') {
+
+    if (this.mode === '3d-islands') {
+      if (this.islandAssignment.source === 'saved') {
+        data.leftIslandIds = [...this.islandAssignment.leftIds];
+        data.rightIslandIds = [...this.islandAssignment.rightIds];
+        data.mouthIslandIds = [...this.islandAssignment.mouthIds];
+      }
+    } else if (this.anchors && this.anchors.source === 'saved') {
       data.leftEye = this.anchors.leftEye;
       data.rightEye = this.anchors.rightEye;
       data.mouth = this.anchors.mouth;
-    } else {
-      const existing = readStoredData(this.username);
-      if (existing?.leftEye && existing?.rightEye && existing?.mouth) {
-        data.leftEye = existing.leftEye;
-        data.rightEye = existing.rightEye;
-        data.mouth = existing.mouth;
-      }
     }
+
     writeStoredData(this.username, data);
+  }
+
+  private resetIslandPivotsNeutral(): void {
+    this.leftEyePivot.scale.set(1, 1, 1);
+    this.rightEyePivot.scale.set(1, 1, 1);
+    this.mouthPivot.scale.set(1, 1, 1);
+    this.mouthPivot.position.z = this.mouthBaseZ;
   }
 
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
-      this.renderCanvas(1, 1, 1, false);
+      if (this.mode === '3d-islands') {
+        this.resetIslandPivotsNeutral();
+      } else {
+        this.renderCanvas(1, 1, 1, false);
+      }
     } else {
       this.lastRenderSig = '';
     }
@@ -363,13 +866,23 @@ export class ProceduralFaceRig {
 
   public setShowBoxes(show: boolean): void {
     this.showBoxes = show;
-    this.lastRenderSig = '';
+    if (this.mode === '3d-islands') {
+      for (const wire of this.debugWireframes) {
+        wire.visible = show;
+      }
+    } else {
+      this.lastRenderSig = '';
+    }
   }
 
   public setPinningPaused(paused: boolean): void {
     this.pausedForPinning = paused;
     if (paused) {
-      this.renderCanvas(1, 1, 1, false);
+      if (this.mode === '3d-islands') {
+        this.resetIslandPivotsNeutral();
+      } else {
+        this.renderCanvas(1, 1, 1, false);
+      }
     } else {
       this.lastRenderSig = '';
     }
@@ -445,6 +958,7 @@ export class ProceduralFaceRig {
       sphere.position.set(pt.x, pt.y, pt.z + 0.02);
       sphere.renderOrder = 999;
       sphere.userData.ignorePick = true;
+      sphere.userData.ignorePinPick = true;
       this.markerGroup.add(sphere);
     };
 
@@ -692,10 +1206,6 @@ export class ProceduralFaceRig {
     return { skinR, skinG, skinB, skinLuma };
   }
 
-  /**
-   * Direct 2D feature detection strictly inside `frontUvRect`.
-   * Zero offscreen WebGL camera math — guaranteed to land inside the head's real atlas crop.
-   */
   private detectAnchorsInFrontRect(
     skinR: number,
     skinG: number,
@@ -708,7 +1218,6 @@ export class ProceduralFaceRig {
     const orient = this.computeLocalUvOrientation(this.headCenter);
     const upIsTop = orient.axis === 'y' && orient.upSign < 0;
 
-    // Build contrast score array inside frontUvRect
     const contrast = new Float32Array(rect.w * rect.h);
     for (let ry = 0; ry < rect.h; ry++) {
       const py = rect.minY + ry;
@@ -747,7 +1256,6 @@ export class ProceduralFaceRig {
     const halfWin = Math.max(3, Math.round(Math.min(rect.w, rect.h) * 0.04));
     const midX = Math.floor(rect.w * 0.5);
 
-    // Search symmetric eye pair in upper-middle band (respecting upSign)
     const eyeYStart = upIsTop ? Math.floor(rect.h * 0.24) : Math.floor(rect.h * 0.42);
     const eyeYEnd = upIsTop ? Math.floor(rect.h * 0.62) : Math.floor(rect.h * 0.78);
     const dxStart = Math.max(6, Math.floor(rect.w * 0.1));
@@ -770,7 +1278,6 @@ export class ProceduralFaceRig {
       }
     }
 
-    // Search centered mouth below detected eyes
     const mouthGap = Math.max(8, Math.floor(rect.h * 0.12));
     const mouthYStart = upIsTop
       ? Math.min(rect.h - 4, bestEyeY + mouthGap)
@@ -883,7 +1390,6 @@ export class ProceduralFaceRig {
       return { x: bx, y: by, w: fw, h: fh, ...orient };
     }
 
-    // 2D connected-component BFS with 1-2px gap bridging (keeps hollow :o mouths unified)
     const bridge = Math.max(1, Math.min(2, Math.round(Math.min(rect.w, rect.h) * 0.015)));
     const boxW = Math.max(1, maxX - minX + 1);
     const boxH = Math.max(1, maxY - minY + 1);
@@ -969,7 +1475,7 @@ export class ProceduralFaceRig {
       skin.skinLuma
     );
 
-    console.log('[face-rig]', {
+    console.log('[face-rig] 2d-canvas:', {
       canvasReady: this.textureReady,
       origSize: [this.texW, this.texH],
       flipY: this.flipY,
@@ -995,7 +1501,6 @@ export class ProceduralFaceRig {
     ctx.imageSmoothingQuality = 'high';
 
     if (axis === 'y') {
-      // Lower-third pivot for eyes so upper eyelid closes downward naturally
       const pivotRatio = isEye ? (upSign < 0 ? 0.72 : 0.28) : 0.5;
       const dstH = Math.max(1, h * scale);
       const pivotY = y + h * pivotRatio;
@@ -1110,7 +1615,6 @@ export class ProceduralFaceRig {
       entries.push({ box: this.mouthBox, scale: mouthScale, isEye: false, color: '#fb7185' });
     }
 
-    // 1. Restore padded clear regions for all boxes from immutable origCanvas
     for (const { box } of entries) {
       const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.35) : 0) + 4;
       const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.35) : 0) + 4;
@@ -1121,14 +1625,12 @@ export class ProceduralFaceRig {
       ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
     }
 
-    // 2. Draw each scaled box
     for (const { box, scale, isEye } of entries) {
       if (Math.abs(scale - 1.0) >= 0.002) {
         this.drawScaledBox(ctx, orig, box, scale, isEye);
       }
     }
 
-    // 3. Optional debug box outlines
     if (drawDebug) {
       ctx.save();
       ctx.lineWidth = 1;
@@ -1151,45 +1653,51 @@ export class ProceduralFaceRig {
   public update(dt: number, input: FaceRigInput, _renderer?: THREE.WebGLRenderer): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
-    if (!this.textureReady) {
-      this.initElapsed += clampedDt;
-      this.initTimer += clampedDt;
-      if (this.initTimer >= 0.15) {
-        this.initTimer = 0;
-        const ok = this.initCanvasTexture();
-        if (ok) {
-          this.pendingBoxBuild = true;
-        } else if (this.initElapsed >= 6.0) {
-          this.pendingAutoDetect = false;
-          this.pendingBoxBuild = false;
+    if (this.mode === '2d-canvas') {
+      if (!this.textureReady) {
+        this.initElapsed += clampedDt;
+        this.initTimer += clampedDt;
+        if (this.initTimer >= 0.15) {
+          this.initTimer = 0;
+          const ok = this.initCanvasTexture();
+          if (ok) {
+            this.pendingBoxBuild = true;
+          } else if (this.initElapsed >= 6.0) {
+            this.pendingAutoDetect = false;
+            this.pendingBoxBuild = false;
+          }
         }
+        return;
       }
-      return;
-    }
 
-    if ((this.pendingAutoDetect || this.pendingBoxBuild) && !this.pausedForPinning) {
-      if (this.pendingAutoDetect) {
-        const skin = this.sampleSkinMedianInFrontRect();
-        if (skin) {
-          this.anchors = this.detectAnchorsInFrontRect(
-            skin.skinR,
-            skin.skinG,
-            skin.skinB,
-            skin.skinLuma
-          );
-          this.onAnchorsChanged?.(this.getAnchors()!);
+      if ((this.pendingAutoDetect || this.pendingBoxBuild) && !this.pausedForPinning) {
+        if (this.pendingAutoDetect) {
+          const skin = this.sampleSkinMedianInFrontRect();
+          if (skin) {
+            this.anchors = this.detectAnchorsInFrontRect(
+              skin.skinR,
+              skin.skinG,
+              skin.skinB,
+              skin.skinLuma
+            );
+            this.onAnchorsChanged?.(this.getAnchors()!);
+          }
+          this.pendingAutoDetect = false;
         }
-        this.pendingAutoDetect = false;
+        if (this.anchors) {
+          this.buildBoxesFromAnchors();
+        }
+        this.pendingBoxBuild = false;
+        this.lastRenderSig = '';
       }
-      if (this.anchors) {
-        this.buildBoxesFromAnchors();
-      }
-      this.pendingBoxBuild = false;
-      this.lastRenderSig = '';
     }
 
     if (!this.enabled || this.pausedForPinning) {
-      this.renderCanvas(1, 1, 1, false);
+      if (this.mode === '3d-islands') {
+        this.resetIslandPivotsNeutral();
+      } else {
+        this.renderCanvas(1, 1, 1, false);
+      }
       return;
     }
 
@@ -1271,14 +1779,37 @@ export class ProceduralFaceRig {
     const maxTalkScale = THREE.MathUtils.clamp(1.0 + 0.22 * this.intensity, 1.05, 1.35);
     const mouthScale = THREE.MathUtils.lerp(restScale, maxTalkScale, this.mouthOpen);
 
-    this.renderCanvas(leftScale, rightScale, mouthScale, this.showBoxes);
+    if (this.mode === '3d-islands') {
+      this.leftEyePivot.scale.set(1, leftScale, 1);
+      this.rightEyePivot.scale.set(1, rightScale, 1);
+      this.mouthPivot.scale.set(1, mouthScale, 1);
+      this.mouthPivot.position.z =
+        this.mouthBaseZ + Math.max(0, mouthScale - 1.0) * 0.012;
+    } else {
+      this.renderCanvas(leftScale, rightScale, mouthScale, this.showBoxes);
+    }
   }
 
   public dispose(): void {
     this.clearPinMarkers();
     this.markerGroup.removeFromParent();
-    this.renderCanvas(1, 1, 1, false);
-    this.previewCanvas = null;
-    this.previewCtx = null;
+
+    if (this.mode === '3d-islands') {
+      this.clearDebugWireframes();
+      this.resetIslandPivotsNeutral();
+      for (const isl of this.islandMap.values()) {
+        isl.geometry.dispose();
+      }
+      this.islandMap.clear();
+      this.islandMeshes.clear();
+      this.staticIslandsGroup.removeFromParent();
+      this.leftEyePivot.removeFromParent();
+      this.rightEyePivot.removeFromParent();
+      this.mouthPivot.removeFromParent();
+    } else {
+      this.renderCanvas(1, 1, 1, false);
+      this.previewCanvas = null;
+      this.previewCtx = null;
+    }
   }
 }
