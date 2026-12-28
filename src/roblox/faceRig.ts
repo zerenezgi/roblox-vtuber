@@ -283,6 +283,7 @@ export class ProceduralFaceRig {
   > = [];
   private innerHeadMaskTexture: THREE.CanvasTexture | null = null;
   private innerHeadMaskActive = false;
+  private overlayMouthAccentSnap: SurfaceSnapGroup | null = null;
 
   // --- 2D Canvas fallback state ---
   private readonly frontUvMin = new THREE.Vector2(0, 0);
@@ -1024,6 +1025,8 @@ export class ProceduralFaceRig {
 
   private rebuildIslandPivots(): void {
     this.setInnerHeadMaskActive(false);
+    this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
+    this.overlayMouthAccentSnap = null;
     this.restoreSurfaceSnapGroup(this.leftEyeSnap);
     this.restoreSurfaceSnapGroup(this.rightEyeSnap);
     this.restoreSurfaceSnapGroup(this.mouthSnap);
@@ -1637,6 +1640,7 @@ export class ProceduralFaceRig {
     this.restoreSurfaceSnapGroup(this.leftEyeSnap);
     this.restoreSurfaceSnapGroup(this.rightEyeSnap);
     this.restoreSurfaceSnapGroup(this.mouthSnap);
+    this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
     this.restoreOverlayMouthNeutral();
     this.setInnerHeadMaskActive(false);
   }
@@ -2478,7 +2482,10 @@ export class ProceduralFaceRig {
     }
   }
 
-  private mapOverlayMouthBoxToHeadUvRect(): UvRect | null {
+  private mapOverlayMouthBoxToHead(): {
+    uvRect: UvRect;
+    bounds3D: { minX: number; maxX: number; minY: number; maxY: number };
+  } | null {
     if (!this.overlayShellMesh || !this.overlayMouthBox || this.overlayTexW <= 0 || this.overlayTexH <= 0) {
       return null;
     }
@@ -2548,17 +2555,44 @@ export class ProceduralFaceRig {
       }
     }
 
+    const hPos = this.headMesh.geometry.getAttribute('position');
+    const hNorm = this.headMesh.geometry.getAttribute('normal');
+    const hUv = this.headMesh.geometry.getAttribute('uv');
+    if (!hPos || !hNorm || !hUv) return null;
+
+    // Anchor on the single front-facing HeadBase vertex closest to the 3D mouth center
+    // so adjacent UV-seam jumps (e.g. cheek islands at u≈0.30..0.41) cannot explode the box.
+    const cx3 = (minX + maxX) * 0.5;
+    const cy3 = (minY + maxY) * 0.5;
+    const cz3 = this.headBox.max.z;
+    let bestAnchorDist2 = Infinity;
+    let anchorU = -1;
+    let anchorV = -1;
+
+    for (let i = 0; i < hPos.count; i++) {
+      if (hNorm.getZ(i) <= 0.25 || hPos.getZ(i) <= this.headCenter.z) continue;
+      const u = hUv.getX(i);
+      const v = hUv.getY(i);
+      if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+      const dx = hPos.getX(i) - cx3;
+      const dy = hPos.getY(i) - cy3;
+      const dz = hPos.getZ(i) - cz3;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 < bestAnchorDist2) {
+        bestAnchorDist2 = d2;
+        anchorU = u;
+        anchorV = v;
+      }
+    }
+
+    if (anchorU < 0 || anchorV < 0) return null;
+
     const padX = Math.max((maxX - minX) * 0.08, 0.015);
     const padY = Math.max((maxY - minY) * 0.08, 0.015);
     const hx0 = minX - padX;
     const hx1 = maxX + padX;
     const hy0 = minY - padY;
     const hy1 = maxY + padY;
-
-    const hPos = this.headMesh.geometry.getAttribute('position');
-    const hNorm = this.headMesh.geometry.getAttribute('normal');
-    const hUv = this.headMesh.geometry.getAttribute('uv');
-    if (!hPos || !hNorm || !hUv) return null;
 
     let hMinU = Infinity;
     let hMaxU = -Infinity;
@@ -2574,6 +2608,7 @@ export class ProceduralFaceRig {
       const u = hUv.getX(i);
       const v = hUv.getY(i);
       if (u < 0 || u > 1 || v < 0 || v > 1) continue;
+      if (Math.abs(u - anchorU) > 0.12 || Math.abs(v - anchorV) > 0.12) continue;
       if (u < hMinU) hMinU = u;
       if (u > hMaxU) hMaxU = u;
       if (v < hMinV) hMinV = v;
@@ -2582,7 +2617,99 @@ export class ProceduralFaceRig {
     }
 
     if (hCount < 2 || hMaxU <= hMinU || hMaxV <= hMinV) return null;
-    return { minU: hMinU, maxU: hMaxU, minV: hMinV, maxV: hMaxV };
+    return {
+      uvRect: { minU: hMinU, maxU: hMaxU, minV: hMinV, maxV: hMaxV },
+      bounds3D: { minX, maxX, minY, maxY },
+    };
+  }
+
+  private rebuildOverlayMouthAccents(bounds3D: {
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+  }): void {
+    this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
+    this.overlayMouthAccentSnap = null;
+
+    if (!this.usesOverlayShellMouth()) return;
+
+    const assigned = new Set<number>([
+      ...this.islandAssignment.leftIds,
+      ...this.islandAssignment.rightIds,
+      ...this.islandAssignment.mouthIds,
+    ]);
+
+    const padX = Math.max(this.headSize.x * 0.09, 0.08);
+    const padY = Math.max(this.headSize.y * 0.06, 0.05);
+    const ax0 = bounds3D.minX - padX;
+    const ax1 = bounds3D.maxX + padX;
+    const ay0 = bounds3D.minY - padY;
+    const ay1 = bounds3D.maxY + padY;
+
+    const accentIds: number[] = [];
+    const accentBox = new THREE.Box3();
+    for (const isl of this.islandMap.values()) {
+      if (assigned.has(isl.id)) continue;
+      if (isl.center.z <= this.headCenter.z + this.headSize.z * 0.12) continue;
+      if (
+        !this.isIslandExposedOnFront(
+          isl,
+          this.headFrontGrid,
+          this.headCenter.y,
+          this.headSize.x,
+          this.headSize.y
+        )
+      ) {
+        continue;
+      }
+      if (
+        isl.size.x >= this.headSize.x * 0.35 ||
+        isl.size.y >= this.headSize.y * 0.25
+      ) {
+        continue;
+      }
+      if (
+        isl.center.x >= ax0 &&
+        isl.center.x <= ax1 &&
+        isl.center.y >= ay0 &&
+        isl.center.y <= ay1
+      ) {
+        accentIds.push(isl.id);
+        accentBox.union(isl.box);
+      }
+    }
+
+    if (accentIds.length === 0 || accentBox.isEmpty()) return;
+
+    const grid = this.buildHeadFrontSurfaceGrid(accentBox);
+    const entries: SurfaceSnapEntry[] = [];
+    for (const id of accentIds) {
+      const mesh = this.islandMeshes.get(id);
+      const orig = this.origIslandPositions.get(id);
+      if (!mesh || !orig) continue;
+      const vertCount = Math.floor(orig.length / 3);
+      const origSurfaceZ = new Float32Array(vertCount);
+      for (let i = 0; i < vertCount; i++) {
+        origSurfaceZ[i] = this.sampleHeadFrontZ(grid, orig[i * 3], orig[i * 3 + 1]);
+      }
+      entries.push({ mesh, origPositions: orig, origSurfaceZ });
+    }
+
+    if (entries.length === 0) return;
+
+    this.overlayMouthAccentSnap = {
+      grid,
+      entries,
+      pivotY: (bounds3D.minY + bounds3D.maxY) * 0.5,
+      lastAppliedScale: Number.NaN,
+      debugWire: null,
+    };
+
+    console.log('[face-rig] overlay-mouth-accents:', {
+      accentIds,
+      pivotY: Number(this.overlayMouthAccentSnap.pivotY.toFixed(3)),
+    });
   }
 
   private rebuildInnerHeadMouthMask(): void {
@@ -2616,8 +2743,11 @@ export class ProceduralFaceRig {
     const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
     if (w <= 0 || h <= 0) return;
 
-    const headUvRect = this.mapOverlayMouthBoxToHeadUvRect();
-    if (!headUvRect) return;
+    const mapped = this.mapOverlayMouthBoxToHead();
+    if (!mapped) return;
+    const { uvRect: headUvRect, bounds3D } = mapped;
+
+    this.rebuildOverlayMouthAccents(bounds3D);
 
     const flipY = sourceMap.flipY;
     const toPx = (u: number, v: number) => ({
@@ -2652,7 +2782,12 @@ export class ProceduralFaceRig {
       return;
     }
 
-    const ringPad = Math.max(4, Math.round(Math.max(mw, mh) * 0.25));
+    const innerPad = Math.max(2, Math.round(Math.max(mw, mh) * 0.15));
+    const ringPad = Math.max(6, Math.round(Math.max(mw, mh) * 0.35));
+    const ix0 = mx - innerPad;
+    const iy0 = my - innerPad;
+    const ix1 = mx + mw + innerPad;
+    const iy1 = my + mh + innerPad;
     const sx0 = Math.max(0, mx - ringPad);
     const sy0 = Math.max(0, my - ringPad);
     const sx1 = Math.min(w - 1, mx + mw - 1 + ringPad);
@@ -2664,8 +2799,8 @@ export class ProceduralFaceRig {
     const bs: number[] = [];
     for (let y = sy0; y <= sy1; y++) {
       for (let x = sx0; x <= sx1; x++) {
-        // Sample only the surrounding ring outside the mouth box
-        if (x >= mx && x < mx + mw && y >= my && y < my + mh) continue;
+        // Sample only the outer surrounding ring, excluding the blurry lip halo
+        if (x >= ix0 && x < ix1 && y >= iy0 && y < iy1) continue;
         const idx = (y * w + x) * 4;
         if (data[idx + 3] < 200) continue;
         rs.push(data[idx]);
@@ -2681,15 +2816,15 @@ export class ProceduralFaceRig {
 
     const cx = mx + mw * 0.5;
     const cy = my + mh * 0.5;
-    const rx = mw * 0.62;
-    const ry = mh * 0.65;
+    const rx = mw * 0.72;
+    const ry = mh * 0.75;
 
     ctx.save();
     ctx.translate(cx, cy);
     ctx.scale(rx, ry);
     const grad = ctx.createRadialGradient(0, 0, 0, 0, 0, 1);
     grad.addColorStop(0.0, `rgba(${skinR}, ${skinG}, ${skinB}, 1.0)`);
-    grad.addColorStop(0.62, `rgba(${skinR}, ${skinG}, ${skinB}, 1.0)`);
+    grad.addColorStop(0.68, `rgba(${skinR}, ${skinG}, ${skinB}, 1.0)`);
     grad.addColorStop(1.0, `rgba(${skinR}, ${skinG}, ${skinB}, 0.0)`);
     ctx.fillStyle = grad;
     ctx.beginPath();
@@ -2742,6 +2877,8 @@ export class ProceduralFaceRig {
 
   private disposeInnerHeadMouthMask(): void {
     this.setInnerHeadMaskActive(false);
+    this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
+    this.overlayMouthAccentSnap = null;
     if (this.innerHeadMaskTexture) {
       this.innerHeadMaskTexture.dispose();
       this.innerHeadMaskTexture = null;
@@ -3602,6 +3739,12 @@ export class ProceduralFaceRig {
         if (this.enabled && !this.pausedForPinning) {
           this.setInnerHeadMaskActive(true);
         }
+        this.applySurfaceSnapScale(
+          this.overlayMouthAccentSnap,
+          mouthScale,
+          MOUTH_MIN_CLEARANCE,
+          false
+        );
         this.renderOverlayMouthCanvas(mouthScale, drawDebug);
       }
     } else {
