@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { subdivideGeometry } from './subdivide';
 
 export interface Vec3Tuple {
   x: number;
@@ -14,6 +13,11 @@ export interface FaceAnchors {
   source: 'saved' | 'auto' | 'default';
 }
 
+export interface FaceRigSettings {
+  intensity: number;
+  restNarrow: number;
+}
+
 export interface FaceRigInput {
   webcamActive: boolean;
   mirror: boolean;
@@ -21,16 +25,24 @@ export interface FaceRigInput {
   micSpeaking: number;
 }
 
+interface StoredFaceData {
+  leftEye?: Vec3Tuple;
+  rightEye?: Vec3Tuple;
+  mouth?: Vec3Tuple;
+  intensity?: number;
+  restNarrow?: number;
+}
+
+interface UvJacobian {
+  uvUp: THREE.Vector2;
+  uvRight: THREE.Vector2;
+}
+
 const STORAGE_PREFIX = 'roblox-vtuber:face-pins:v1:';
 const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const denom = edge1 - edge0;
-  if (Math.abs(denom) < 1e-6) return x < edge0 ? 0 : 1;
-  const t = THREE.MathUtils.clamp((x - edge0) / denom, 0, 1);
-  return t * t * (3 - 2 * t);
-}
+const DEFAULT_INTENSITY = 1.0;
+const DEFAULT_REST_NARROW = 0.45;
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -58,53 +70,21 @@ function isPointInsideBox(p: Vec3Tuple, box: THREE.Box3, pad: number): boolean {
   );
 }
 
-function loadSavedAnchors(username: string, headBox: THREE.Box3): FaceAnchors | null {
+function readStoredFaceData(username: string): StoredFaceData | null {
   try {
     const raw = window.localStorage.getItem(storageKey(username));
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Partial<FaceAnchors>;
-    if (!parsed.leftEye || !parsed.rightEye || !parsed.mouth) return null;
-
-    const pad = Math.max(headBox.getSize(new THREE.Vector3()).length() * 0.25, 0.2);
-    if (
-      !isPointInsideBox(parsed.leftEye, headBox, pad) ||
-      !isPointInsideBox(parsed.rightEye, headBox, pad) ||
-      !isPointInsideBox(parsed.mouth, headBox, pad)
-    ) {
-      return null;
-    }
-
-    return {
-      leftEye: parsed.leftEye,
-      rightEye: parsed.rightEye,
-      mouth: parsed.mouth,
-      source: 'saved',
-    };
+    return JSON.parse(raw) as StoredFaceData;
   } catch {
     return null;
   }
 }
 
-export function saveFaceAnchors(username: string, anchors: FaceAnchors): void {
+function writeStoredFaceData(username: string, data: StoredFaceData): void {
   try {
-    window.localStorage.setItem(
-      storageKey(username),
-      JSON.stringify({
-        leftEye: anchors.leftEye,
-        rightEye: anchors.rightEye,
-        mouth: anchors.mouth,
-      })
-    );
+    window.localStorage.setItem(storageKey(username), JSON.stringify(data));
   } catch {
     // Ignore storage quota / privacy errors
-  }
-}
-
-export function clearSavedFaceAnchors(username: string): void {
-  try {
-    window.localStorage.removeItem(storageKey(username));
-  } catch {
-    // Ignore
   }
 }
 
@@ -116,10 +96,15 @@ function roundVec3(v: Vec3Tuple): Vec3Tuple {
   };
 }
 
+function roundVec2(v: THREE.Vector2): [number, number] {
+  return [Number(v.x.toFixed(4)), Number(v.y.toFixed(4))];
+}
+
 /**
- * Direct sparse CPU vertex deformation face rig.
- * Avoids Three.js WebGLMorphtargets DataArrayTexture caching & shared-material issues
- * so blinks and mouth movement work reliably on every MeshPhongMaterial head mesh.
+ * Per-pixel fragment shader UV face warp.
+ * - Keeps the 3D head mesh geometry 100% original (zero vertex displacement from any angle).
+ * - Computes exact local UV surface Jacobians around each 3D anchor so warping works
+ *   regardless of how the face is placed or rotated inside Roblox's texture atlas.
  */
 export class ProceduralFaceRig {
   public readonly headMesh: THREE.Mesh;
@@ -130,14 +115,30 @@ export class ProceduralFaceRig {
   private readonly headCenter: THREE.Vector3;
   private readonly headSize: THREE.Vector3;
 
-  private readonly posAttr: THREE.BufferAttribute;
-  private readonly posArray: Float32Array;
-  private readonly basePositions: Float32Array;
-  private readonly baseNormals: Float32Array;
+  private readonly uvMin = new THREE.Vector2(0, 0);
+  private readonly uvMax = new THREE.Vector2(1, 1);
+  private readonly maxUvShift: number;
 
-  // Compact sparse deformation table (12 floats per affected vertex: bl, br, mo, mn)
-  private affectedIndices = new Uint32Array(0);
-  private affectedDeltas = new Float32Array(0);
+  private readonly uniforms: {
+    uHeadCenterZ: { value: number };
+    uLeftEyePos: { value: THREE.Vector3 };
+    uRightEyePos: { value: THREE.Vector3 };
+    uMouthPos: { value: THREE.Vector3 };
+    uEyeRadii: { value: THREE.Vector2 };
+    uMouthRadii: { value: THREE.Vector2 };
+    uMinEyeY: { value: number };
+    uLeftEyeUvUp: { value: THREE.Vector2 };
+    uRightEyeUvUp: { value: THREE.Vector2 };
+    uMouthUvUp: { value: THREE.Vector2 };
+    uMouthUvRight: { value: THREE.Vector2 };
+    uBlinkLeft: { value: number };
+    uBlinkRight: { value: number };
+    uMouthWarpY: { value: number };
+    uMouthWarpX: { value: number };
+    uUvMin: { value: THREE.Vector2 };
+    uUvMax: { value: THREE.Vector2 };
+    uMaxUvShift: { value: number };
+  };
 
   private readonly markerGroup = new THREE.Group();
   private readonly raycaster = new THREE.Raycaster();
@@ -145,8 +146,9 @@ export class ProceduralFaceRig {
   private anchors: FaceAnchors;
   private enabled = true;
   private pausedForPinning = false;
-  private intensity = 1.0;
-  private restNarrow = 0.0;
+  private intensity = DEFAULT_INTENSITY;
+  private restNarrow = DEFAULT_REST_NARROW;
+  private shaderAttached = false;
 
   private pendingAutoDetect = false;
   private autoDetectTimer = 0;
@@ -164,9 +166,6 @@ export class ProceduralFaceRig {
   private mouthOpen = 0;
   private testTalkTimer = 0;
 
-  private lastApplied = { bL: 0, bR: 0, mO: 0, mN: 0 };
-  private forceApply = true;
-
   constructor(
     headMesh: THREE.Mesh,
     username: string,
@@ -176,39 +175,221 @@ export class ProceduralFaceRig {
     this.username = username;
     this.onAnchorsChanged = onAnchorsChanged;
 
-    // 1. Subdivide low/mid-poly head mesh uniformly so vertex deformation is smooth
-    const oldGeo = headMesh.geometry;
-    const smoothGeo = subdivideGeometry(oldGeo, 4000, 2);
-    headMesh.geometry = smoothGeo;
-    oldGeo.dispose();
-
-    smoothGeo.computeBoundingBox();
-    this.headBox = smoothGeo.boundingBox?.clone() ?? new THREE.Box3();
+    headMesh.geometry.computeBoundingBox();
+    this.headBox = headMesh.geometry.boundingBox?.clone() ?? new THREE.Box3();
     this.headCenter = this.headBox.getCenter(new THREE.Vector3());
     this.headSize = this.headBox.getSize(new THREE.Vector3());
 
-    this.posAttr = smoothGeo.getAttribute('position') as THREE.BufferAttribute;
-    this.posAttr.setUsage(THREE.DynamicDrawUsage);
-    this.posArray = this.posAttr.array as Float32Array;
-    this.basePositions = new Float32Array(this.posArray);
+    // Measure the head's UV island bounds to prevent any neighbor atlas bleed
+    const uvAttr = headMesh.geometry.getAttribute('uv');
+    let minU = Infinity;
+    let maxU = -Infinity;
+    let minV = Infinity;
+    let maxV = -Infinity;
+    if (uvAttr && uvAttr.count > 0) {
+      for (let i = 0; i < uvAttr.count; i++) {
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+      }
+    }
+    if (Number.isFinite(minU) && maxU > minU && maxV > minV) {
+      const pad = 0.002;
+      this.uvMin.set(minU + pad, minV + pad);
+      this.uvMax.set(maxU - pad, maxV - pad);
+      this.maxUvShift = Math.min(maxU - minU, maxV - minV) * 0.2;
+    } else {
+      this.uvMin.set(0.002, 0.002);
+      this.uvMax.set(0.998, 0.998);
+      this.maxUvShift = 0.08;
+    }
 
-    const normAttr = smoothGeo.getAttribute('normal');
-    this.baseNormals = new Float32Array(normAttr.array as ArrayLike<number>);
+    this.uniforms = {
+      uHeadCenterZ: { value: this.headCenter.z },
+      uLeftEyePos: { value: new THREE.Vector3() },
+      uRightEyePos: { value: new THREE.Vector3() },
+      uMouthPos: { value: new THREE.Vector3() },
+      uEyeRadii: { value: new THREE.Vector2(0.22, 0.18) },
+      uMouthRadii: { value: new THREE.Vector2(0.24, 0.16) },
+      uMinEyeY: { value: this.headCenter.y },
+      uLeftEyeUvUp: { value: new THREE.Vector2(0, 0.12) },
+      uRightEyeUvUp: { value: new THREE.Vector2(0, 0.12) },
+      uMouthUvUp: { value: new THREE.Vector2(0, 0.15) },
+      uMouthUvRight: { value: new THREE.Vector2(0.08, 0) },
+      uBlinkLeft: { value: 0 },
+      uBlinkRight: { value: 0 },
+      uMouthWarpY: { value: 0 },
+      uMouthWarpX: { value: 0 },
+      uUvMin: { value: this.uvMin },
+      uUvMax: { value: this.uvMax },
+      uMaxUvShift: { value: this.maxUvShift },
+    };
+
+    this.attachShader();
 
     this.markerGroup.name = 'face_pin_markers';
     this.headMesh.add(this.markerGroup);
 
-    // 2. Load saved pins if present; otherwise start with front-surface defaults & queue auto-detect
-    const saved = loadSavedAnchors(username, this.headBox);
-    if (saved) {
-      this.anchors = saved;
+    // Load saved per-username pins and slider settings if present
+    const stored = readStoredFaceData(username);
+    if (stored) {
+      if (typeof stored.intensity === 'number' && Number.isFinite(stored.intensity)) {
+        this.intensity = THREE.MathUtils.clamp(stored.intensity, 0.5, 2.0);
+      }
+      if (typeof stored.restNarrow === 'number' && Number.isFinite(stored.restNarrow)) {
+        this.restNarrow = THREE.MathUtils.clamp(stored.restNarrow, 0, 1.0);
+      }
+    }
+
+    const pad = Math.max(this.headSize.length() * 0.25, 0.2);
+    if (
+      stored?.leftEye &&
+      stored?.rightEye &&
+      stored?.mouth &&
+      isPointInsideBox(stored.leftEye, this.headBox, pad) &&
+      isPointInsideBox(stored.rightEye, this.headBox, pad) &&
+      isPointInsideBox(stored.mouth, this.headBox, pad)
+    ) {
+      this.anchors = {
+        leftEye: stored.leftEye,
+        rightEye: stored.rightEye,
+        mouth: stored.mouth,
+        source: 'saved',
+      };
       this.pendingAutoDetect = false;
     } else {
       this.anchors = this.computeDefaultAnchors();
       this.pendingAutoDetect = true;
     }
 
-    this.rebuildDeformationTable(this.anchors);
+    this.applyAnchors(this.anchors);
+  }
+
+  private attachShader(): void {
+    const rawMat = Array.isArray(this.headMesh.material)
+      ? this.headMesh.material[0]
+      : this.headMesh.material;
+    if (
+      !(rawMat instanceof THREE.MeshPhongMaterial) &&
+      !(rawMat instanceof THREE.MeshStandardMaterial)
+    ) {
+      return;
+    }
+
+    // Clone only the head material so shared body materials remain untouched
+    const cloned = rawMat.clone();
+    cloned.customProgramCacheKey = () => 'roblox-face-uv-warp-v1';
+
+    cloned.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, this.uniforms);
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vHeadLocalPos;
+varying vec3 vHeadLocalNormal;`
+        )
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+vHeadLocalPos = position;
+vHeadLocalNormal = normalize( normal );`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uHeadCenterZ;
+uniform vec3 uLeftEyePos;
+uniform vec3 uRightEyePos;
+uniform vec3 uMouthPos;
+uniform vec2 uEyeRadii;
+uniform vec2 uMouthRadii;
+uniform float uMinEyeY;
+uniform vec2 uLeftEyeUvUp;
+uniform vec2 uRightEyeUvUp;
+uniform vec2 uMouthUvUp;
+uniform vec2 uMouthUvRight;
+uniform float uBlinkLeft;
+uniform float uBlinkRight;
+uniform float uMouthWarpY;
+uniform float uMouthWarpX;
+uniform vec2 uUvMin;
+uniform vec2 uUvMax;
+uniform float uMaxUvShift;
+varying vec3 vHeadLocalPos;
+varying vec3 vHeadLocalNormal;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+  vec2 warpedUv = vMapUv;
+  if ( vHeadLocalPos.z > uHeadCenterZ ) {
+    float frontMask = smoothstep( 0.12, 0.42, vHeadLocalNormal.z );
+    if ( frontMask > 0.001 ) {
+      vec2 uvShift = vec2( 0.0 );
+
+      // Left eye blink: positive shift samples outer skin inward toward midline
+      if ( uBlinkLeft > 0.001 ) {
+        vec2 eDelta = ( vHeadLocalPos.xy - uLeftEyePos.xy ) / uEyeRadii;
+        float r2 = dot( eDelta, eDelta );
+        float r = sqrt( r2 );
+        float w = exp( -1.85 * r2 ) * smoothstep( 1.5, 0.15, r ) * frontMask;
+        float midY = uLeftEyePos.y - uEyeRadii.y * 0.08;
+        uvShift += uLeftEyeUvUp * ( ( vHeadLocalPos.y - midY ) * uBlinkLeft * 2.1 * w );
+      }
+
+      // Right eye blink
+      if ( uBlinkRight > 0.001 ) {
+        vec2 eDelta = ( vHeadLocalPos.xy - uRightEyePos.xy ) / uEyeRadii;
+        float r2 = dot( eDelta, eDelta );
+        float r = sqrt( r2 );
+        float w = exp( -1.85 * r2 ) * smoothstep( 1.5, 0.15, r ) * frontMask;
+        float midY = uRightEyePos.y - uEyeRadii.y * 0.08;
+        uvShift += uRightEyeUvUp * ( ( vHeadLocalPos.y - midY ) * uBlinkRight * 2.1 * w );
+      }
+
+      // Mouth narrow (+uMouthWarpY) / controlled talk open (-uMouthWarpY)
+      if ( abs( uMouthWarpY ) > 0.001 || abs( uMouthWarpX ) > 0.001 ) {
+        vec2 mDelta = ( vHeadLocalPos.xy - uMouthPos.xy ) / uMouthRadii;
+        float r2 = dot( mDelta, mDelta );
+        float r = sqrt( r2 );
+        float eyeGuard = smoothstep(
+          uMinEyeY - uMouthRadii.y * 0.35,
+          uMinEyeY - uMouthRadii.y * 1.1,
+          vHeadLocalPos.y
+        );
+        float w = exp( -1.9 * r2 ) * smoothstep( 1.45, 0.15, r ) * frontMask * eyeGuard;
+        float dx = vHeadLocalPos.x - uMouthPos.x;
+        float dy = vHeadLocalPos.y - uMouthPos.y;
+        uvShift += uMouthUvUp * ( dy * uMouthWarpY * w );
+        uvShift += uMouthUvRight * ( dx * uMouthWarpX * w );
+      }
+
+      float shiftLen = length( uvShift );
+      if ( shiftLen > uMaxUvShift ) {
+        uvShift *= uMaxUvShift / shiftLen;
+      }
+      warpedUv = clamp( vMapUv + uvShift, uUvMin, uUvMax );
+    }
+  }
+  vec4 sampledDiffuseColor = texture2D( map, warpedUv );
+  #ifdef DECODE_VIDEO_TEXTURE
+    sampledDiffuseColor = sRGBTransferEOTF( sampledDiffuseColor );
+  #endif
+  diffuseColor *= sampledDiffuseColor;
+#endif`
+        );
+    };
+
+    cloned.needsUpdate = true;
+    this.headMesh.material = cloned;
+    this.shaderAttached = true;
   }
 
   public getAnchors(): FaceAnchors {
@@ -220,30 +401,55 @@ export class ProceduralFaceRig {
     };
   }
 
+  public getSettings(): FaceRigSettings {
+    return {
+      intensity: this.intensity,
+      restNarrow: this.restNarrow,
+    };
+  }
+
+  private persistState(): void {
+    const data: StoredFaceData = {
+      intensity: this.intensity,
+      restNarrow: this.restNarrow,
+    };
+    if (this.anchors.source === 'saved') {
+      data.leftEye = this.anchors.leftEye;
+      data.rightEye = this.anchors.rightEye;
+      data.mouth = this.anchors.mouth;
+    } else {
+      const existing = readStoredFaceData(this.username);
+      if (existing?.leftEye && existing?.rightEye && existing?.mouth) {
+        data.leftEye = existing.leftEye;
+        data.rightEye = existing.rightEye;
+        data.mouth = existing.mouth;
+      }
+    }
+    writeStoredFaceData(this.username, data);
+  }
+
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     if (!enabled) {
-      this.resetToBasePositions();
-    } else {
-      this.forceApply = true;
+      this.zeroWarpUniforms();
     }
   }
 
   public setPinningPaused(paused: boolean): void {
     this.pausedForPinning = paused;
     if (paused) {
-      this.resetToBasePositions();
-    } else {
-      this.forceApply = true;
+      this.zeroWarpUniforms();
     }
   }
 
-  public setIntensity(value: number): void {
+  public setIntensity(value: number, persist = true): void {
     this.intensity = THREE.MathUtils.clamp(value, 0.5, 2.0);
+    if (persist) this.persistState();
   }
 
-  public setRestNarrow(value: number): void {
+  public setRestNarrow(value: number, persist = true): void {
     this.restNarrow = THREE.MathUtils.clamp(value, 0, 1.0);
+    if (persist) this.persistState();
   }
 
   public setTestBlinkHold(held: boolean): void {
@@ -255,7 +461,7 @@ export class ProceduralFaceRig {
   }
 
   public triggerTestTalk(): void {
-    this.testTalkTimer = 1.8;
+    this.testTalkTimer = 1.6;
   }
 
   public setPinnedAnchors(
@@ -273,8 +479,8 @@ export class ProceduralFaceRig {
       source: 'saved',
     };
     this.pendingAutoDetect = false;
-    saveFaceAnchors(this.username, this.anchors);
-    this.rebuildDeformationTable(this.anchors);
+    this.persistState();
+    this.applyAnchors(this.anchors);
     this.onAnchorsChanged?.(this.getAnchors());
     return this.getAnchors();
   }
@@ -321,8 +527,159 @@ export class ProceduralFaceRig {
     geometries.forEach((g) => g.dispose());
   }
 
+  private computeLocalUvJacobian(anchor: Vec3Tuple): UvJacobian {
+    const pos = this.headMesh.geometry.getAttribute('position');
+    const uv = this.headMesh.geometry.getAttribute('uv');
+
+    const fallback: UvJacobian = {
+      uvUp: new THREE.Vector2(
+        0,
+        (this.uvMax.y - this.uvMin.y) / Math.max(this.headSize.y, 0.1)
+      ),
+      uvRight: new THREE.Vector2(
+        (this.uvMax.x - this.uvMin.x) / Math.max(this.headSize.x, 0.1),
+        0
+      ),
+    };
+
+    if (!pos || !uv) return fallback;
+
+    const index = this.headMesh.geometry.index;
+    const triCount = Math.floor((index ? index.count : pos.count) / 3);
+    const radius = Math.max(this.headSize.x * 0.14, 0.1);
+    const anchorVec = new THREE.Vector3(anchor.x, anchor.y, anchor.z);
+
+    const v0 = new THREE.Vector3();
+    const v1 = new THREE.Vector3();
+    const v2 = new THREE.Vector3();
+    const e1 = new THREE.Vector3();
+    const e2 = new THREE.Vector3();
+    const n = new THREE.Vector3();
+    const uTan = new THREE.Vector3();
+    const rTan = new THREE.Vector3();
+    const triC = new THREE.Vector3();
+
+    let sumUx = 0;
+    let sumUy = 0;
+    let sumRx = 0;
+    let sumRy = 0;
+    let sumW = 0;
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+      v0.fromBufferAttribute(pos, i0);
+      v1.fromBufferAttribute(pos, i1);
+      v2.fromBufferAttribute(pos, i2);
+
+      triC.copy(v0).add(v1).add(v2).multiplyScalar(1 / 3);
+      if (triC.z <= this.headCenter.z) continue;
+
+      const d = triC.distanceTo(anchorVec);
+      if (d > radius) continue;
+
+      e1.subVectors(v1, v0);
+      e2.subVectors(v2, v0);
+      n.crossVectors(e1, e2);
+      const area2 = n.length();
+      if (area2 < 1e-7) continue;
+      n.divideScalar(area2);
+      if (n.z < 0.25) continue;
+
+      uTan.set(0, 1, 0).addScaledVector(n, -n.y);
+      if (uTan.lengthSq() < 1e-5) continue;
+      uTan.normalize();
+
+      rTan.crossVectors(uTan, n).normalize();
+      if (rTan.x < 0) rTan.negate();
+
+      const x1 = e1.dot(rTan);
+      const y1 = e1.dot(uTan);
+      const x2 = e2.dot(rTan);
+      const y2 = e2.dot(uTan);
+      const det = x1 * y2 - x2 * y1;
+      if (Math.abs(det) < 1e-7) continue;
+
+      const du1 = uv.getX(i1) - uv.getX(i0);
+      const dv1 = uv.getY(i1) - uv.getY(i0);
+      const du2 = uv.getX(i2) - uv.getX(i0);
+      const dv2 = uv.getY(i2) - uv.getY(i0);
+
+      const w = Math.abs(det) * Math.exp(-(d * d) / (radius * radius));
+      sumRx += ((y2 * du1 - y1 * du2) / det) * w;
+      sumRy += ((y2 * dv1 - y1 * dv2) / det) * w;
+      sumUx += ((-x2 * du1 + x1 * du2) / det) * w;
+      sumUy += ((-x2 * dv1 + x1 * dv2) / det) * w;
+      sumW += w;
+    }
+
+    if (sumW < 1e-6) return fallback;
+
+    const uvUp = new THREE.Vector2(sumUx / sumW, sumUy / sumW);
+    const uvRight = new THREE.Vector2(sumRx / sumW, sumRy / sumW);
+    if (uvUp.lengthSq() < 1e-6 || uvUp.length() > 5.0) return fallback;
+    if (uvRight.lengthSq() < 1e-6 || uvRight.length() > 5.0) {
+      uvRight.copy(fallback.uvRight);
+    }
+
+    return { uvUp, uvRight };
+  }
+
+  private applyAnchors(anchors: FaceAnchors): void {
+    const wHead = Math.max(this.headSize.x, 0.4);
+    const hHead = Math.max(this.headSize.y, 0.4);
+    const le = anchors.leftEye;
+    const re = anchors.rightEye;
+    const mo = anchors.mouth;
+
+    const eyeSpan = Math.max(Math.abs(re.x - le.x), wHead * 0.26);
+    const eyeRx = Math.max(eyeSpan * 0.48, wHead * 0.19);
+    const eyeRy = Math.max(hHead * 0.15, eyeSpan * 0.36);
+
+    const mouthRx = Math.max(wHead * 0.2, 0.17);
+    const mouthRy = Math.max(hHead * 0.14, 0.12);
+
+    const leJac = this.computeLocalUvJacobian(le);
+    const reJac = this.computeLocalUvJacobian(re);
+    const moJac = this.computeLocalUvJacobian(mo);
+
+    this.uniforms.uLeftEyePos.value.set(le.x, le.y, le.z);
+    this.uniforms.uRightEyePos.value.set(re.x, re.y, re.z);
+    this.uniforms.uMouthPos.value.set(mo.x, mo.y, mo.z);
+    this.uniforms.uEyeRadii.value.set(eyeRx, eyeRy);
+    this.uniforms.uMouthRadii.value.set(mouthRx, mouthRy);
+    this.uniforms.uMinEyeY.value = Math.min(le.y, re.y);
+    this.uniforms.uLeftEyeUvUp.value.copy(leJac.uvUp);
+    this.uniforms.uRightEyeUvUp.value.copy(reJac.uvUp);
+    this.uniforms.uMouthUvUp.value.copy(moJac.uvUp);
+    this.uniforms.uMouthUvRight.value.copy(moJac.uvRight);
+
+    console.log('[face-rig]', {
+      mode: 'shader-uv-warp',
+      shaderAttached: this.shaderAttached,
+      source: anchors.source,
+      anchors: {
+        leftEye: roundVec3(le),
+        rightEye: roundVec3(re),
+        mouth: roundVec3(mo),
+      },
+      jacobians: {
+        leftEyeUvUp: roundVec2(leJac.uvUp),
+        rightEyeUvUp: roundVec2(reJac.uvUp),
+        mouthUvUp: roundVec2(moJac.uvUp),
+        mouthUvRight: roundVec2(moJac.uvRight),
+      },
+      uvBounds: {
+        min: roundVec2(this.uvMin),
+        max: roundVec2(this.uvMax),
+        maxShift: Number(this.maxUvShift.toFixed(4)),
+      },
+    });
+  }
+
   private raycastFrontLocal(x: number, y: number): Vec3Tuple | null {
-    // Use base positions geometry raycast cleanly inside headMesh local space
     const temp = new THREE.Mesh(this.headMesh.geometry, this.headMesh.material);
     temp.updateMatrixWorld(true);
     const origin = new THREE.Vector3(x, y, this.headBox.max.z + 2.0);
@@ -365,148 +722,6 @@ export class ProceduralFaceRig {
       },
       source: 'default',
     };
-  }
-
-  private rebuildDeformationTable(anchors: FaceAnchors): void {
-    const vertCount = this.basePositions.length / 3;
-    const wHead = Math.max(this.headSize.x, 0.4);
-    const hHead = Math.max(this.headSize.y, 0.4);
-    const dHead = Math.max(this.headSize.z, 0.4);
-    const cz = this.headCenter.z;
-
-    const le = anchors.leftEye;
-    const re = anchors.rightEye;
-    const mo = anchors.mouth;
-
-    const eyeSpan = Math.max(Math.abs(re.x - le.x), wHead * 0.26);
-    const eyeRx = Math.max(eyeSpan * 0.46, wHead * 0.17);
-    const eyeRy = Math.max(hHead * 0.16, eyeSpan * 0.38);
-
-    const mouthRx = Math.max(wHead * 0.21, 0.18);
-    const mouthRy = Math.max(hHead * 0.16, 0.14);
-    const minEyeY = Math.min(le.y, re.y);
-
-    const indices: number[] = [];
-    const deltas: number[] = [];
-
-    let countBlinkL = 0;
-    let countBlinkR = 0;
-    let countMouthOpen = 0;
-    let countMouthNarrow = 0;
-
-    for (let i = 0; i < vertCount; i++) {
-      const o = i * 3;
-      const vx = this.basePositions[o];
-      const vy = this.basePositions[o + 1];
-      const vz = this.basePositions[o + 2];
-      const nz = this.baseNormals[o + 2];
-
-      if (vz <= cz) continue;
-      const frontMask = smoothstep(0.1, 0.4, nz);
-      if (frontMask <= 0.001) continue;
-
-      let blx = 0, bly = 0, blz = 0;
-      let brx = 0, bry = 0, brz = 0;
-      let mox = 0, moy = 0, moz = 0;
-      let mnx = 0, mny = 0, mnz = 0;
-
-      // Left eye blink
-      {
-        const nx = (vx - le.x) / eyeRx;
-        const ny = (vy - le.y) / eyeRy;
-        const r2 = nx * nx + ny * ny;
-        const r = Math.sqrt(r2);
-        if (r < 1.38) {
-          const w = Math.exp(-1.7 * r2) * smoothstep(1.38, 0.15, r) * frontMask;
-          const midY = le.y - eyeRy * 0.06;
-          bly = (midY - vy) * w * 0.96;
-          blz = w * dHead * 0.01;
-        }
-      }
-
-      // Right eye blink
-      {
-        const nx = (vx - re.x) / eyeRx;
-        const ny = (vy - re.y) / eyeRy;
-        const r2 = nx * nx + ny * ny;
-        const r = Math.sqrt(r2);
-        if (r < 1.38) {
-          const w = Math.exp(-1.7 * r2) * smoothstep(1.38, 0.15, r) * frontMask;
-          const midY = re.y - eyeRy * 0.06;
-          bry = (midY - vy) * w * 0.96;
-          brz = w * dHead * 0.01;
-        }
-      }
-
-      // Mouth open & mouth rest narrow (guarded cleanly below eyes)
-      {
-        const nx = (vx - mo.x) / mouthRx;
-        const ny = (vy - mo.y) / mouthRy;
-        const r2 = nx * nx + ny * ny;
-        const r = Math.sqrt(r2);
-        if (r < 1.38) {
-          const eyeGuard = smoothstep(
-            minEyeY - hHead * 0.04,
-            minEyeY - hHead * 0.15,
-            vy
-          );
-          const w =
-            Math.exp(-1.6 * r2) * smoothstep(1.38, 0.15, r) * frontMask * eyeGuard;
-          if (w > 0.0001) {
-            const dy = vy - mo.y;
-            const dx = vx - mo.x;
-            mox = dx * 0.16 * w;
-            moy =
-              dy <= 0
-                ? dy * 0.75 * w - mouthRy * 0.72 * w
-                : dy * 0.3 * w + mouthRy * 0.22 * w;
-            moz = w * dHead * 0.024;
-
-            mnx = -dx * 0.38 * w;
-            mny = -dy * 0.85 * w;
-            mnz = -w * dHead * 0.008;
-          }
-        }
-      }
-
-      const blMag = Math.hypot(blx, bly, blz);
-      const brMag = Math.hypot(brx, bry, brz);
-      const moMag = Math.hypot(mox, moy, moz);
-      const mnMag = Math.hypot(mnx, mny, mnz);
-
-      if (blMag > 0.0001) countBlinkL++;
-      if (brMag > 0.0001) countBlinkR++;
-      if (moMag > 0.0001) countMouthOpen++;
-      if (mnMag > 0.0001) countMouthNarrow++;
-
-      if (blMag > 0.0001 || brMag > 0.0001 || moMag > 0.0001 || mnMag > 0.0001) {
-        indices.push(i);
-        deltas.push(blx, bly, blz, brx, bry, brz, mox, moy, moz, mnx, mny, mnz);
-      }
-    }
-
-    this.affectedIndices = new Uint32Array(indices);
-    this.affectedDeltas = new Float32Array(deltas);
-    this.forceApply = true;
-
-    console.log('[face-rig]', {
-      totalVertices: vertCount,
-      source: anchors.source,
-      headBoxMin: roundVec3(this.headBox.min),
-      headBoxMax: roundVec3(this.headBox.max),
-      anchors: {
-        leftEye: roundVec3(le),
-        rightEye: roundVec3(re),
-        mouth: roundVec3(mo),
-      },
-      affected: {
-        blinkLeft: countBlinkL,
-        blinkRight: countBlinkR,
-        mouthOpen: countMouthOpen,
-        mouthNarrow: countMouthNarrow,
-        totalUnique: indices.length,
-      },
-    });
   }
 
   private tryAutoDetect(renderer: THREE.WebGLRenderer): boolean {
@@ -684,62 +899,16 @@ export class ProceduralFaceRig {
       mouth: mo,
       source: 'auto',
     };
-    this.rebuildDeformationTable(this.anchors);
+    this.applyAnchors(this.anchors);
     this.onAnchorsChanged?.(this.getAnchors());
     return true;
   }
 
-  private resetToBasePositions(): void {
-    this.posArray.set(this.basePositions);
-    this.posAttr.needsUpdate = true;
-    this.lastApplied = { bL: 0, bR: 0, mO: 0, mN: 0 };
-    this.forceApply = false;
-  }
-
-  private applyDeformation(bL: number, bR: number, mO: number, mN: number): void {
-    if (
-      !this.forceApply &&
-      Math.abs(bL - this.lastApplied.bL) < 0.0005 &&
-      Math.abs(bR - this.lastApplied.bR) < 0.0005 &&
-      Math.abs(mO - this.lastApplied.mO) < 0.0005 &&
-      Math.abs(mN - this.lastApplied.mN) < 0.0005
-    ) {
-      return;
-    }
-
-    this.forceApply = false;
-    this.lastApplied = { bL, bR, mO, mN };
-
-    const indices = this.affectedIndices;
-    const d = this.affectedDeltas;
-    const base = this.basePositions;
-    const pos = this.posArray;
-
-    for (let k = 0; k < indices.length; k++) {
-      const vo = indices[k] * 3;
-      const doff = k * 12;
-
-      pos[vo] =
-        base[vo] +
-        bL * d[doff] +
-        bR * d[doff + 3] +
-        mO * d[doff + 6] +
-        mN * d[doff + 9];
-      pos[vo + 1] =
-        base[vo + 1] +
-        bL * d[doff + 1] +
-        bR * d[doff + 4] +
-        mO * d[doff + 7] +
-        mN * d[doff + 10];
-      pos[vo + 2] =
-        base[vo + 2] +
-        bL * d[doff + 2] +
-        bR * d[doff + 5] +
-        mO * d[doff + 8] +
-        mN * d[doff + 11];
-    }
-
-    this.posAttr.needsUpdate = true;
+  private zeroWarpUniforms(): void {
+    this.uniforms.uBlinkLeft.value = 0;
+    this.uniforms.uBlinkRight.value = 0;
+    this.uniforms.uMouthWarpY.value = 0;
+    this.uniforms.uMouthWarpX.value = 0;
   }
 
   public update(dt: number, input: FaceRigInput, renderer: THREE.WebGLRenderer): void {
@@ -758,14 +927,7 @@ export class ProceduralFaceRig {
     }
 
     if (!this.enabled || this.pausedForPinning) {
-      if (
-        this.lastApplied.bL !== 0 ||
-        this.lastApplied.bR !== 0 ||
-        this.lastApplied.mO !== 0 ||
-        this.lastApplied.mN !== 0
-      ) {
-        this.resetToBasePositions();
-      }
+      this.zeroWarpUniforms();
       return;
     }
 
@@ -819,17 +981,17 @@ export class ProceduralFaceRig {
     if (this.leftBlink < 0.005) this.leftBlink = 0;
     if (this.rightBlink < 0.005) this.rightBlink = 0;
 
-    // 2. Mouth open (test wave / blended jawOpen + mic speaking)
+    // 2. Controlled mouth open (from narrowed rest state to natural open mouth)
     let targetMouth = 0;
     if (this.testTalkTimer > 0) {
       this.testTalkTimer = Math.max(0, this.testTalkTimer - clampedDt);
-      const t = 1.8 - this.testTalkTimer;
-      targetMouth = Math.max(0, Math.sin(t * 13) * 0.5 + 0.5) * 1.0;
+      const t = 1.6 - this.testTalkTimer;
+      targetMouth = Math.max(0, Math.sin(t * 13) * 0.5 + 0.5) * 0.85;
     } else {
       const jawRaw = input.blendshapes.jawOpen ?? 0;
-      const jawNorm = Math.min(1, Math.max(0, (jawRaw - 0.06) / 0.5));
+      const jawNorm = Math.min(1, Math.max(0, (jawRaw - 0.06) / 0.52));
       targetMouth = input.webcamActive
-        ? Math.max(jawNorm, input.micSpeaking * 0.95)
+        ? Math.max(jawNorm, input.micSpeaking * 0.9)
         : input.micSpeaking;
     }
 
@@ -840,16 +1002,29 @@ export class ProceduralFaceRig {
 
     const bL = THREE.MathUtils.clamp(this.leftBlink * this.intensity, 0, 1.35);
     const bR = THREE.MathUtils.clamp(this.rightBlink * this.intensity, 0, 1.35);
-    const mO = THREE.MathUtils.clamp(this.mouthOpen * this.intensity, 0, 1.5);
-    const mN =
-      this.restNarrow * (1 - THREE.MathUtils.clamp(this.mouthOpen * 1.4, 0, 1));
+    const talkAmt = THREE.MathUtils.clamp(this.mouthOpen * this.intensity, 0, 1.25);
 
-    this.applyDeformation(bL, bR, mO, mN);
+    // Positive warpY compresses (narrows :o mouth); negative warpY gently expands for talking
+    const mouthWarpY = THREE.MathUtils.clamp(
+      this.restNarrow * 1.5 * (1 - this.mouthOpen) - talkAmt * 0.42,
+      -0.58,
+      1.65
+    );
+    const mouthWarpX = THREE.MathUtils.clamp(
+      this.restNarrow * 0.28 * (1 - this.mouthOpen) - talkAmt * 0.14,
+      -0.22,
+      0.35
+    );
+
+    this.uniforms.uBlinkLeft.value = bL;
+    this.uniforms.uBlinkRight.value = bR;
+    this.uniforms.uMouthWarpY.value = mouthWarpY;
+    this.uniforms.uMouthWarpX.value = mouthWarpX;
   }
 
   public dispose(): void {
     this.clearPinMarkers();
     this.markerGroup.removeFromParent();
-    this.resetToBasePositions();
+    this.zeroWarpUniforms();
   }
 }

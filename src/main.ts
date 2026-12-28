@@ -177,7 +177,7 @@ app.innerHTML = `
       <div class="slider-row">
         <div class="slider-header">
           <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
-          <span id="mouth-narrow-value" class="mono">0%</span>
+          <span id="mouth-narrow-value" class="mono">45%</span>
         </div>
         <input
           id="mouth-narrow-slider"
@@ -186,7 +186,7 @@ app.innerHTML = `
           min="0"
           max="1.00"
           step="0.05"
-          value="0"
+          value="0.45"
         />
       </div>
 
@@ -718,8 +718,11 @@ form.addEventListener('submit', async (event) => {
         (anchors) => updateFaceSourcePill(anchors.source)
       );
       faceRig.setEnabled(faceRigEnabled);
-      faceRig.setIntensity(Number.parseFloat(faceIntensitySlider.value));
-      faceRig.setRestNarrow(Number.parseFloat(mouthNarrowSlider.value));
+      const settings = faceRig.getSettings();
+      faceIntensitySlider.value = settings.intensity.toFixed(2);
+      faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
+      mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
+      mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
       activeFaceRig = faceRig;
       updateFaceSourcePill(faceRig.getAnchors().source);
       faceSection.hidden = false;
