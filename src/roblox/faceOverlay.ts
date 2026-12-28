@@ -12,7 +12,6 @@ export interface FaceOverlayInput {
   webcamActive: boolean;
   mirror: boolean;
   blendshapes: Record<string, number>;
-  micSpeaking: number;
 }
 
 const DEFAULT_SKIN_COLOR = '#f2d5be';
@@ -52,6 +51,11 @@ function median(values: number[]): number {
     : (sorted[mid - 1] + sorted[mid]) * 0.5;
 }
 
+/**
+ * Non-destructive eyelid blink layer.
+ * - Eyes open: mesh is completely hidden so the avatar's original face is 100% untouched.
+ * - Blinking: smooth skin-colored curved eyelids with a delicate lash line descend over the eyes.
+ */
 export class FaceOverlay {
   public readonly group = new THREE.Group();
 
@@ -67,7 +71,6 @@ export class FaceOverlay {
   private onAutoColorSampled?: (hex: string) => void;
 
   private enabled = true;
-  private maskEnabled = true;
   private skinColor = DEFAULT_SKIN_COLOR;
   private hasManualColor = false;
   private placement: FacePlacement = {
@@ -91,11 +94,8 @@ export class FaceOverlay {
   // Natural auto-blink when webcam is off
   private autoBlinkCooldown = 3.2;
   private autoBlinkTimer = 0;
+  private testBlinkTimer = 0;
 
-  // Mouth state
-  private mouthOpen = 0;
-
-  // Dirty-flag tracking to avoid redundant canvas redraws / GPU uploads
   private lastDrawSignature = '';
   private forceRedraw = true;
   private pendingImage: HTMLImageElement | null = null;
@@ -111,7 +111,7 @@ export class FaceOverlay {
     this.pivot = pivot.clone();
     this.onAutoColorSampled = onAutoColorSampled;
 
-    this.group.name = 'face_overlay_group';
+    this.group.name = 'eyelid_blink_group';
 
     this.canvas = document.createElement('canvas');
     this.canvas.width = CANVAS_WIDTH;
@@ -148,13 +148,12 @@ export class FaceOverlay {
   public setEnabled(enabled: boolean): void {
     this.enabled = enabled;
     this.group.visible = enabled;
-  }
-
-  public setMaskEnabled(enabled: boolean): void {
-    if (this.maskEnabled === enabled) return;
-    this.maskEnabled = enabled;
-    this.forceRedraw = true;
-    this.draw();
+    if (!enabled && this.mesh) {
+      this.mesh.visible = false;
+    } else {
+      this.forceRedraw = true;
+      this.draw();
+    }
   }
 
   public setSkinColor(hex: string, isManual: boolean): void {
@@ -174,6 +173,11 @@ export class FaceOverlay {
     this.autoSampleTotalElapsed = 0;
     this.autoSampleRetryTimer = 0;
     return hex;
+  }
+
+  public triggerTestBlink(): void {
+    this.testBlinkTimer = 0.42;
+    this.forceRedraw = true;
   }
 
   public setPlacement(next: Partial<FacePlacement>): void {
@@ -218,7 +222,7 @@ export class FaceOverlay {
       this.mesh = null;
     }
 
-    // Gentle cylinder curvature matching rounded/blocky Roblox heads without clipping side hair
+    // Gentle cylinder curvature hugging the head mesh surface while staying behind bangs
     this.currentRadius = Math.max(this.anchor.width * 0.65, this.anchor.depth * 0.55);
     const patchHeight = this.anchor.height * 0.76;
 
@@ -234,9 +238,10 @@ export class FaceOverlay {
     );
 
     const mesh = new THREE.Mesh(geo, this.material);
-    mesh.name = 'face_overlay_mesh';
+    mesh.name = 'eyelid_blink_mesh';
     mesh.userData.ignorePick = true;
     mesh.renderOrder = 2;
+    mesh.visible = false;
     this.mesh = mesh;
     this.group.add(mesh);
     this.group.visible = this.enabled;
@@ -246,7 +251,6 @@ export class FaceOverlay {
   private updateMeshTransform(): void {
     if (!this.mesh) return;
 
-    // Anchor cylinder apex directly to the head's front surface (+Z) + zOffset
     const localX = this.anchor.centerX - this.pivot.x;
     const localY = this.anchor.centerY - this.pivot.y + this.placement.yOffset;
     const localZ =
@@ -371,7 +375,6 @@ export class FaceOverlay {
   public update(dt: number, input: FaceOverlayInput): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
-    // Retry async texture sampling until MTLLoader finishes loading map_Kd
     if (this.pendingAutoSample && !this.hasManualColor) {
       this.autoSampleTotalElapsed += clampedDt;
       this.autoSampleRetryTimer += clampedDt;
@@ -384,16 +387,22 @@ export class FaceOverlay {
       }
     }
 
-    if (!this.enabled) return;
+    if (!this.enabled) {
+      if (this.mesh) this.mesh.visible = false;
+      return;
+    }
 
     let targetLeftBlink = 0;
     let targetRightBlink = 0;
 
-    if (input.webcamActive && Object.keys(input.blendshapes).length > 0) {
+    if (this.testBlinkTimer > 0) {
+      this.testBlinkTimer = Math.max(0, this.testBlinkTimer - clampedDt);
+      targetLeftBlink = 1;
+      targetRightBlink = 1;
+    } else if (input.webcamActive && Object.keys(input.blendshapes).length > 0) {
       const rawLeft = input.blendshapes.eyeBlinkLeft ?? 0;
       const rawRight = input.blendshapes.eyeBlinkRight ?? 0;
 
-      // Mirror swaps visual left/right eyes so blinking matches the avatar facing viewer
       const mappedLeft = input.mirror ? rawRight : rawLeft;
       const mappedRight = input.mirror ? rawLeft : rawRight;
 
@@ -437,29 +446,31 @@ export class FaceOverlay {
     if (this.leftBlink > 0.99) this.leftBlink = 1;
     if (this.rightBlink > 0.99) this.rightBlink = 1;
 
-    // Mouth blends MediaPipe jawOpen + microphone speaking level
-    const jawRaw = input.blendshapes.jawOpen ?? 0;
-    const jawNorm = Math.min(1, Math.max(0, (jawRaw - 0.06) / 0.55));
-    const targetMouth = input.webcamActive
-      ? Math.max(jawNorm, input.micSpeaking * 0.95)
-      : input.micSpeaking;
-
-    const mouthRate = targetMouth > this.mouthOpen ? 22 : 12;
-    this.mouthOpen +=
-      (targetMouth - this.mouthOpen) * (1 - Math.exp(-mouthRate * clampedDt));
-    if (this.mouthOpen < 0.008) this.mouthOpen = 0;
-
     this.draw();
   }
 
   private draw(): void {
+    const anyBlinking = this.enabled && (this.leftBlink > 0.01 || this.rightBlink > 0.01);
+
+    if (this.mesh) {
+      this.mesh.visible = anyBlinking;
+    }
+
+    if (!anyBlinking) {
+      if (this.lastDrawSignature !== 'hidden' || this.forceRedraw) {
+        this.ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
+        this.texture.needsUpdate = true;
+        this.lastDrawSignature = 'hidden';
+        this.forceRedraw = false;
+      }
+      return;
+    }
+
     const sig = [
-      this.maskEnabled ? 1 : 0,
       this.skinColor,
       this.placement.eyeSpacing.toFixed(2),
       this.leftBlink.toFixed(2),
       this.rightBlink.toFixed(2),
-      this.mouthOpen.toFixed(2),
     ].join('|');
 
     if (!this.forceRedraw && sig === this.lastDrawSignature) {
@@ -469,136 +480,65 @@ export class FaceOverlay {
     this.lastDrawSignature = sig;
 
     const ctx = this.ctx;
-    const w = CANVAS_WIDTH;
-    const h = CANVAS_HEIGHT;
-    const cx = w * 0.5;
-    const cy = h * 0.5;
+    ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
 
-    ctx.clearRect(0, 0, w, h);
-
-    // 1. Soft feathered skin mask covering original painted face
-    if (this.maskEnabled) {
-      ctx.save();
-      ctx.translate(cx, cy + 8);
-      ctx.scale(1.18, 0.92);
-      const maskRadius = 195;
-      const grad = ctx.createRadialGradient(0, 0, maskRadius * 0.72, 0, 0, maskRadius);
-      grad.addColorStop(0, hexToRgba(this.skinColor, 1));
-      grad.addColorStop(0.76, hexToRgba(this.skinColor, 1));
-      grad.addColorStop(1, hexToRgba(this.skinColor, 0));
-      ctx.fillStyle = grad;
-      ctx.beginPath();
-      ctx.arc(0, 0, maskRadius, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-    }
-
-    // 2. Minimalist Roblox-style 2D eyes
+    const cx = CANVAS_WIDTH * 0.5;
+    const eyeY = CANVAS_HEIGHT * 0.5 - 24;
     const eyeHalfGap = 86 * this.placement.eyeSpacing;
-    const eyeY = cy - 26;
-    this.drawEye(ctx, cx - eyeHalfGap, eyeY, this.leftBlink);
-    this.drawEye(ctx, cx + eyeHalfGap, eyeY, this.rightBlink);
 
-    // 3. Minimalist mouth (closed / slightly open / speaking)
-    this.drawMouth(ctx, cx, cy + 68, this.mouthOpen);
+    this.drawEyelid(ctx, cx - eyeHalfGap, eyeY, this.leftBlink);
+    this.drawEyelid(ctx, cx + eyeHalfGap, eyeY, this.rightBlink);
 
     this.texture.needsUpdate = true;
   }
 
-  private drawEye(
+  private drawEyelid(
     ctx: CanvasRenderingContext2D,
     x: number,
     y: number,
     blink: number
   ): void {
-    const ink = '#181a20';
+    if (blink <= 0.01) return;
+
+    const rx = 52;
+    const ry = 48;
+    const topY = -ry - 6;
+    const lidY = -ry + ry * 2.02 * blink;
+    const curveDrop = 8 + 10 * blink;
+
     ctx.save();
     ctx.translate(x, y);
 
-    if (blink >= 0.72) {
-      // Closed curved blink stroke
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 10;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-26, 2);
-      ctx.quadraticCurveTo(0, 14, 26, 2);
-      ctx.stroke();
-    } else {
-      const openness = Math.max(0.18, 1 - blink);
-      const rx = 21;
-      const ry = 31 * openness;
+    // Clip to an elliptical eye socket with soft feathered edges so there is no hard patch border
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    ctx.clip();
 
-      ctx.fillStyle = ink;
-      ctx.beginPath();
-      ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
+    const grad = ctx.createRadialGradient(0, 0, rx * 0.58, 0, 0, rx * 1.02);
+    grad.addColorStop(0, hexToRgba(this.skinColor, 1));
+    grad.addColorStop(0.76, hexToRgba(this.skinColor, 0.96));
+    grad.addColorStop(1, hexToRgba(this.skinColor, 0));
 
-      // Tiny clean highlight dot when eye is reasonably open
-      if (openness > 0.45) {
-        ctx.fillStyle = '#ffffff';
-        ctx.beginPath();
-        ctx.arc(-6, -ry * 0.34, Math.max(3.5, 6.2 * openness), 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
+    // Descending curved upper eyelid fill
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(-rx - 6, topY);
+    ctx.lineTo(rx + 6, topY);
+    ctx.lineTo(rx + 6, lidY - 4);
+    ctx.quadraticCurveTo(0, lidY + curveDrop, -rx - 6, lidY - 4);
+    ctx.closePath();
+    ctx.fill();
 
-    ctx.restore();
-  }
-
-  private drawMouth(
-    ctx: CanvasRenderingContext2D,
-    x: number,
-    y: number,
-    open: number
-  ): void {
-    const ink = '#181a20';
-    ctx.save();
-    ctx.translate(x, y);
-
-    if (open < 0.08) {
-      // Closed minimal smile line
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 9;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(-34, -2);
-      ctx.quadraticCurveTo(0, 15, 34, -2);
-      ctx.stroke();
-    } else if (open < 0.42) {
-      // Slightly open clean rounded oval
-      const t = (open - 0.08) / 0.34;
-      const rx = 22 + t * 14;
-      const ry = 10 + t * 16;
-      ctx.fillStyle = '#1e1f26';
-      ctx.beginPath();
-      ctx.ellipse(0, 2, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      // Speaking / wide open mouth with flat muted tongue
-      const t = Math.min(1, (open - 0.42) / 0.58);
-      const rx = 38 + t * 14;
-      const ry = 26 + t * 20;
-
-      ctx.beginPath();
-      ctx.ellipse(0, 4, rx, ry, 0, 0, Math.PI * 2);
-      ctx.fillStyle = '#1e1f26';
-      ctx.fill();
-
-      ctx.save();
-      ctx.clip();
-      ctx.fillStyle = '#c96b78';
-      ctx.beginPath();
-      ctx.ellipse(0, 4 + ry * 0.72, rx * 0.68, ry * 0.55, 0, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.restore();
-
-      ctx.strokeStyle = ink;
-      ctx.lineWidth = 5;
-      ctx.beginPath();
-      ctx.ellipse(0, 4, rx, ry, 0, 0, Math.PI * 2);
-      ctx.stroke();
-    }
+    // Delicate thin lash line along the bottom edge of the eyelid
+    const lashAlpha = Math.min(1, blink * 2.2);
+    const lashHalfW = rx * (0.58 + 0.14 * blink);
+    ctx.strokeStyle = `rgba(24, 26, 32, ${lashAlpha.toFixed(2)})`;
+    ctx.lineWidth = 4.5;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(-lashHalfW, lidY - 1);
+    ctx.quadraticCurveTo(0, lidY + curveDrop * 0.92, lashHalfW, lidY - 1);
+    ctx.stroke();
 
     ctx.restore();
   }

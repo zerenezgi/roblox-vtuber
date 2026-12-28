@@ -2,6 +2,7 @@ import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
 import { FaceOverlay } from './roblox/faceOverlay';
+import { MouthTalkEffect } from './roblox/mouthFlex';
 import type { AvatarRig } from './roblox/rig';
 import {
   AvatarViewer,
@@ -135,16 +136,17 @@ app.innerHTML = `
 
     <section id="face-section" class="section" hidden>
       <div class="section-head">
-        <span class="label">Face Overlay</span>
-        <button id="face-toggle-btn" class="mini-btn active" type="button" aria-pressed="true">
-          On
-        </button>
+        <span class="label">Face</span>
+        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Eye blink mode">
+          <button class="seg-btn seg-btn-mini active" type="button" data-face-mode="blink">Blink</button>
+          <button class="seg-btn seg-btn-mini" type="button" data-face-mode="off">Off</button>
+        </div>
       </div>
       <div class="face-mask-row">
-        <button id="face-mask-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
-          Mask
+        <button id="mouth-talk-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+          Mouth Talk
         </button>
-        <input id="face-color-input" class="color-swatch" type="color" value="#f2d5be" title="Mask skin color" />
+        <input id="face-color-input" class="color-swatch" type="color" value="#f2d5be" title="Eyelid skin color" />
         <button id="face-color-auto-btn" class="mini-btn mini-btn-tall" type="button" title="Sample skin color from head">
           Auto
         </button>
@@ -183,7 +185,10 @@ app.innerHTML = `
             </div>
             <input id="face-eye-slider" class="slider" type="range" min="0.70" max="1.40" step="0.02" value="1.00" />
           </div>
-          <button id="face-reset-btn" class="mini-btn" type="button">Reset Placement</button>
+          <div class="parts-actions">
+            <button id="face-test-blink-btn" class="mini-btn" type="button">Test Blink</button>
+            <button id="face-reset-btn" class="mini-btn" type="button">Reset</button>
+          </div>
         </div>
       </details>
     </section>
@@ -341,8 +346,10 @@ const micBounceSlider = document.querySelector<HTMLInputElement>('#mic-bounce-sl
 const micBounceValue = document.querySelector<HTMLSpanElement>('#mic-bounce-value')!;
 
 const faceSection = document.querySelector<HTMLElement>('#face-section')!;
-const faceToggleBtn = document.querySelector<HTMLButtonElement>('#face-toggle-btn')!;
-const faceMaskBtn = document.querySelector<HTMLButtonElement>('#face-mask-btn')!;
+const faceModeButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
+);
+const mouthTalkBtn = document.querySelector<HTMLButtonElement>('#mouth-talk-btn')!;
 const faceColorInput = document.querySelector<HTMLInputElement>('#face-color-input')!;
 const faceColorAutoBtn = document.querySelector<HTMLButtonElement>('#face-color-auto-btn')!;
 const faceYSlider = document.querySelector<HTMLInputElement>('#face-y-slider')!;
@@ -353,6 +360,7 @@ const faceScaleSlider = document.querySelector<HTMLInputElement>('#face-scale-sl
 const faceScaleValue = document.querySelector<HTMLSpanElement>('#face-scale-value')!;
 const faceEyeSlider = document.querySelector<HTMLInputElement>('#face-eye-slider')!;
 const faceEyeValue = document.querySelector<HTMLSpanElement>('#face-eye-value')!;
+const faceTestBlinkBtn = document.querySelector<HTMLButtonElement>('#face-test-blink-btn')!;
 const faceResetBtn = document.querySelector<HTMLButtonElement>('#face-reset-btn')!;
 
 const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
@@ -390,8 +398,9 @@ const micTracker = new MicTracker();
 
 let activeRig: AvatarRig | null = null;
 let activeFaceOverlay: FaceOverlay | null = null;
-let faceOverlayEnabled = true;
-let faceMaskEnabled = true;
+let activeMouthTalk: MouthTalkEffect | null = null;
+let faceBlinkEnabled = true;
+let mouthTalkEnabled = true;
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -568,8 +577,16 @@ viewer.setFrameCallback((dt) => {
       webcamActive: faceTracker.isActive(),
       mirror: faceTracker.isMirror(),
       blendshapes: faceState?.blendshapes ?? {},
-      micSpeaking: micReading.speaking,
     });
+  }
+
+  if (activeMouthTalk) {
+    activeMouthTalk.update(
+      dt,
+      faceTracker.isActive(),
+      faceState?.blendshapes.jawOpen ?? 0,
+      micReading.speaking
+    );
   }
 });
 
@@ -601,20 +618,24 @@ form.addEventListener('submit', async (event) => {
       activeFaceOverlay.dispose();
       activeFaceOverlay = null;
     }
+    if (activeMouthTalk) {
+      activeMouthTalk.dispose();
+      activeMouthTalk = null;
+    }
 
     viewer.setAvatar(result.root);
     activeRig = result.rig;
     activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
 
+    const headAnchor = result.rig.getHeadSurfaceAnchor();
     const overlay = new FaceOverlay(
-      result.rig.getHeadSurfaceAnchor(),
+      headAnchor,
       result.rig.getPivotPosition(),
       (hex) => {
         faceColorInput.value = hex;
       }
     );
-    overlay.setEnabled(faceOverlayEnabled);
-    overlay.setMaskEnabled(faceMaskEnabled);
+    overlay.setEnabled(faceBlinkEnabled);
     overlay.setPlacement({
       yOffset: Number.parseFloat(faceYSlider.value),
       zOffset: Number.parseFloat(faceZSlider.value),
@@ -630,6 +651,10 @@ form.addEventListener('submit', async (event) => {
       );
     });
     activeFaceOverlay = overlay;
+
+    const mouthTalk = new MouthTalkEffect(headAnchor.headMesh, headAnchor);
+    mouthTalk.setEnabled(mouthTalkEnabled);
+    activeMouthTalk = mouthTalk;
 
     setPickMode(false);
     neckSlider.value = '0.72';
@@ -772,19 +797,26 @@ micBounceSlider.addEventListener('input', () => {
   micBounceValue.textContent = `${pct}%`;
 });
 
-faceToggleBtn.addEventListener('click', () => {
-  faceOverlayEnabled = !faceOverlayEnabled;
-  faceToggleBtn.classList.toggle('active', faceOverlayEnabled);
-  faceToggleBtn.setAttribute('aria-pressed', String(faceOverlayEnabled));
-  faceToggleBtn.textContent = faceOverlayEnabled ? 'On' : 'Off';
-  activeFaceOverlay?.setEnabled(faceOverlayEnabled);
+for (const btn of faceModeButtons) {
+  btn.addEventListener('click', () => {
+    const mode = btn.dataset.faceMode;
+    faceBlinkEnabled = mode === 'blink';
+    for (const b of faceModeButtons) {
+      b.classList.toggle('active', b.dataset.faceMode === mode);
+    }
+    activeFaceOverlay?.setEnabled(faceBlinkEnabled);
+  });
+}
+
+mouthTalkBtn.addEventListener('click', () => {
+  mouthTalkEnabled = !mouthTalkEnabled;
+  mouthTalkBtn.classList.toggle('active', mouthTalkEnabled);
+  mouthTalkBtn.setAttribute('aria-pressed', String(mouthTalkEnabled));
+  activeMouthTalk?.setEnabled(mouthTalkEnabled);
 });
 
-faceMaskBtn.addEventListener('click', () => {
-  faceMaskEnabled = !faceMaskEnabled;
-  faceMaskBtn.classList.toggle('active', faceMaskEnabled);
-  faceMaskBtn.setAttribute('aria-pressed', String(faceMaskEnabled));
-  activeFaceOverlay?.setMaskEnabled(faceMaskEnabled);
+faceTestBlinkBtn.addEventListener('click', () => {
+  activeFaceOverlay?.triggerTestBlink();
 });
 
 faceColorInput.addEventListener('input', () => {
@@ -900,6 +932,7 @@ window.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('beforeunload', () => {
+  activeMouthTalk?.dispose();
   activeFaceOverlay?.dispose();
   faceTracker.stop();
   micTracker.stop();
