@@ -160,6 +160,10 @@ app.innerHTML = `
         <span class="subtle-note">2D Canvas Box Scale</span>
       </div>
 
+      <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
+        <canvas id="face-uv-preview" class="uv-preview-canvas" width="120" height="120"></canvas>
+      </div>
+
       <div id="pin-guide" class="pin-guide" hidden>
         <span id="pin-step-text" class="pin-step-text">1/3 Click Left Eye</span>
         <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
@@ -361,6 +365,8 @@ const faceModeButtons = Array.from(
 );
 const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
 const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
+const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
+const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
 const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
 const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
 const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
@@ -740,7 +746,9 @@ form.addEventListener('submit', async (event) => {
         (anchors) => updateFaceSourcePill(anchors.source)
       );
       faceRig.setEnabled(faceRigEnabled);
+      faceRig.setPreviewCanvas(faceUvPreviewCanvas);
       faceRig.setShowBoxes(showFaceBoxes);
+      faceUvPreviewWrap.hidden = !showFaceBoxes;
       const settings = faceRig.getSettings();
       faceIntensitySlider.value = settings.intensity.toFixed(2);
       faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
@@ -912,6 +920,7 @@ showBoxesBtn.addEventListener('click', () => {
   showFaceBoxes = !showFaceBoxes;
   showBoxesBtn.classList.toggle('active', showFaceBoxes);
   showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
+  faceUvPreviewWrap.hidden = !showFaceBoxes;
   activeFaceRig?.setShowBoxes(showFaceBoxes);
 });
 

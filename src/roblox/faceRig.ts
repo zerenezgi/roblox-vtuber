@@ -52,7 +52,7 @@ interface FeatureBox2D {
   upSign: -1 | 1;
 }
 
-interface IslandBounds {
+interface PixelRect {
   minX: number;
   maxX: number;
   minY: number;
@@ -66,7 +66,6 @@ const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
 const DEFAULT_INTENSITY = 1.0;
 const DEFAULT_REST_NARROW = 0.45;
-const DETECT_RES = 160;
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -80,7 +79,11 @@ function storageKey(username: string): string {
   return `${STORAGE_PREFIX}${username.trim().toLowerCase()}`;
 }
 
-function isValidPin(pin: FacePinPoint | undefined, box: THREE.Box3, pad: number): pin is FacePinPoint {
+function isValidPin(
+  pin: FacePinPoint | undefined,
+  box: THREE.Box3,
+  pad: number
+): pin is FacePinPoint {
   if (!pin || !pin.point || !pin.uv) return false;
   const p = pin.point;
   const u = pin.uv;
@@ -124,10 +127,9 @@ function writeStoredData(username: string, data: StoredFaceDataV2): void {
 /**
  * Paint-style 2D CanvasTexture face animation.
  * - Keeps 3D head geometry 100% original (zero vertex displacement from any angle).
- * - Clones only the head material and replaces its map with a working CanvasTexture.
- * - Flood-fills exact 2D pixel bounding boxes around each pin UV on the baked atlas,
- *   then scales each box directly via `ctx.drawImage`, filling exposed shrunk strips
- *   from the box's 1px skin border rows for seamless color matching.
+ * - Computes the exact front-face UV crop directly from `headMesh` front normals (normal.z > 0.3).
+ * - Flood-fills exact 2D pixel bounding boxes directly inside `frontUvRect` on `origCanvas`,
+ *   then scales each box with `ctx.drawImage` and 1px edge border fills.
  */
 export class ProceduralFaceRig {
   public readonly headMesh: THREE.Mesh;
@@ -138,22 +140,25 @@ export class ProceduralFaceRig {
   private readonly headCenter: THREE.Vector3;
   private readonly headSize: THREE.Vector3;
 
-  private readonly uvMin = new THREE.Vector2(0, 0);
-  private readonly uvMax = new THREE.Vector2(1, 1);
+  private readonly frontUvMin = new THREE.Vector2(0, 0);
+  private readonly frontUvMax = new THREE.Vector2(1, 1);
 
-  private clonedMat: THREE.MeshPhongMaterial | THREE.MeshStandardMaterial | null = null;
+  private clonedMats: Array<THREE.MeshPhongMaterial | THREE.MeshStandardMaterial> = [];
   private origMap: THREE.Texture | null = null;
   private origCanvas: HTMLCanvasElement | null = null;
   private origImageData: ImageData | null = null;
+  private workCanvas: HTMLCanvasElement | null = null;
   private workCtx: CanvasRenderingContext2D | null = null;
   private canvasTexture: THREE.CanvasTexture | null = null;
   private texW = 0;
   private texH = 0;
   private flipY = true;
-  private island: IslandBounds | null = null;
+  private frontUvRect: PixelRect | null = null;
+
+  private previewCanvas: HTMLCanvasElement | null = null;
+  private previewCtx: CanvasRenderingContext2D | null = null;
 
   private readonly markerGroup = new THREE.Group();
-  private readonly raycaster = new THREE.Raycaster();
 
   private anchors: FaceAnchors | null = null;
   private leftEyeBox: FeatureBox2D | null = null;
@@ -200,13 +205,36 @@ export class ProceduralFaceRig {
     this.headCenter = this.headBox.getCenter(new THREE.Vector3());
     this.headSize = this.headBox.getSize(new THREE.Vector3());
 
-    // Measure the head's UV island bounds
+    // Measure the front-facing (normal.z > 0.3) UV rectangle directly from headMesh
+    const posAttr = headMesh.geometry.getAttribute('position');
+    const normAttr = headMesh.geometry.getAttribute('normal');
     const uvAttr = headMesh.geometry.getAttribute('uv');
     let minU = Infinity;
     let maxU = -Infinity;
     let minV = Infinity;
     let maxV = -Infinity;
-    if (uvAttr && uvAttr.count > 0) {
+    let frontCount = 0;
+
+    if (posAttr && normAttr && uvAttr) {
+      for (let i = 0; i < posAttr.count; i++) {
+        if (normAttr.getZ(i) > 0.3 && posAttr.getZ(i) > this.headCenter.z) {
+          const u = uvAttr.getX(i);
+          const v = uvAttr.getY(i);
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          frontCount++;
+        }
+      }
+    }
+
+    // Fallback to full mesh UV bounds if front normals were unavailable
+    if (frontCount < 6 && uvAttr && uvAttr.count > 0) {
+      minU = Infinity;
+      maxU = -Infinity;
+      minV = Infinity;
+      maxV = -Infinity;
       for (let i = 0; i < uvAttr.count; i++) {
         const u = uvAttr.getX(i);
         const v = uvAttr.getY(i);
@@ -216,25 +244,37 @@ export class ProceduralFaceRig {
         if (v > maxV) maxV = v;
       }
     }
+
     if (Number.isFinite(minU) && maxU > minU && maxV > minV) {
-      this.uvMin.set(minU, minV);
-      this.uvMax.set(maxU, maxV);
+      this.frontUvMin.set(minU, minV);
+      this.frontUvMax.set(maxU, maxV);
     }
 
-    // Clone only the head material so shared body materials remain untouched
-    const rawMat = Array.isArray(headMesh.material)
-      ? headMesh.material[0]
-      : headMesh.material;
-    if (
-      rawMat instanceof THREE.MeshPhongMaterial ||
-      rawMat instanceof THREE.MeshStandardMaterial
-    ) {
-      const cloned = rawMat.clone();
-      this.clonedMat = cloned;
-      this.origMap = rawMat.map ?? null;
-      this.flipY = rawMat.map ? rawMat.map.flipY : true;
-      headMesh.material = cloned;
+    // Clone every material on headMesh (handles both Material and Material[])
+    const isArray = Array.isArray(headMesh.material);
+    const rawList: THREE.Material[] = Array.isArray(headMesh.material)
+      ? headMesh.material
+      : [headMesh.material];
+    const newList: THREE.Material[] = [];
+
+    for (const rawMat of rawList) {
+      if (
+        rawMat instanceof THREE.MeshPhongMaterial ||
+        rawMat instanceof THREE.MeshStandardMaterial
+      ) {
+        const cloned = rawMat.clone();
+        this.clonedMats.push(cloned);
+        if (!this.origMap && rawMat.map) {
+          this.origMap = rawMat.map;
+          this.flipY = rawMat.map.flipY;
+        }
+        newList.push(cloned);
+      } else {
+        newList.push(rawMat);
+      }
     }
+
+    headMesh.material = isArray ? newList : newList[0];
 
     this.markerGroup.name = 'face_pin_markers';
     this.headMesh.add(this.markerGroup);
@@ -267,6 +307,12 @@ export class ProceduralFaceRig {
       this.anchors = null;
       this.pendingAutoDetect = true;
     }
+  }
+
+  public setPreviewCanvas(canvas: HTMLCanvasElement | null): void {
+    this.previewCanvas = canvas;
+    this.previewCtx = canvas ? canvas.getContext('2d') : null;
+    this.lastRenderSig = '';
   }
 
   public getAnchors(): FaceAnchors | null {
@@ -367,7 +413,6 @@ export class ProceduralFaceRig {
       source: 'saved',
     };
     this.pendingAutoDetect = false;
-    this.pendingBoxBuild = false;
 
     if (this.textureReady) {
       this.buildBoxesFromAnchors();
@@ -430,9 +475,15 @@ export class ProceduralFaceRig {
     return { px, py };
   }
 
-  private computeIslandBounds(): IslandBounds {
-    const p1 = this.uvToPx({ u: this.uvMin.x, v: this.uvMin.y });
-    const p2 = this.uvToPx({ u: this.uvMax.x, v: this.uvMax.y });
+  private pxToUv(px: number, py: number): UvTuple {
+    const u = px / Math.max(1, this.texW - 1);
+    const vMapped = py / Math.max(1, this.texH - 1);
+    return { u, v: this.flipY ? 1 - vMapped : vMapped };
+  }
+
+  private computeFrontUvRect(): PixelRect {
+    const p1 = this.uvToPx({ u: this.frontUvMin.x, v: this.frontUvMin.y });
+    const p2 = this.uvToPx({ u: this.frontUvMax.x, v: this.frontUvMax.y });
     const minX = Math.max(0, Math.min(p1.px, p2.px));
     const maxX = Math.min(this.texW - 1, Math.max(p1.px, p2.px));
     const minY = Math.max(0, Math.min(p1.py, p2.py));
@@ -448,7 +499,9 @@ export class ProceduralFaceRig {
   }
 
   private initCanvasTexture(): boolean {
-    if (!this.clonedMat || !this.origMap || !this.origMap.image) return false;
+    if (this.clonedMats.length === 0 || !this.origMap || !this.origMap.image) {
+      return false;
+    }
 
     const img = this.origMap.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap;
     if (img instanceof HTMLImageElement && (!img.complete || img.naturalWidth === 0)) {
@@ -463,17 +516,23 @@ export class ProceduralFaceRig {
     origCanvas.width = w;
     origCanvas.height = h;
     const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
-    if (!origCtx) return false;
+    if (!origCtx) {
+      console.warn('[face-rig] Failed to create 2D context for origCanvas.');
+      return false;
+    }
+
     try {
       origCtx.drawImage(img, 0, 0, w, h);
-    } catch {
+    } catch (err) {
+      console.warn('[face-rig] Failed to draw head map onto origCanvas:', err);
       return false;
     }
 
     let origImageData: ImageData;
     try {
       origImageData = origCtx.getImageData(0, 0, w, h);
-    } catch {
+    } catch (err) {
+      console.warn('[face-rig] getImageData failed (tainted canvas?):', err);
       return false;
     }
 
@@ -481,7 +540,10 @@ export class ProceduralFaceRig {
     workCanvas.width = w;
     workCanvas.height = h;
     const workCtx = workCanvas.getContext('2d');
-    if (!workCtx) return false;
+    if (!workCtx) {
+      console.warn('[face-rig] Failed to create 2D context for workCanvas.');
+      return false;
+    }
     workCtx.drawImage(origCanvas, 0, 0);
 
     const tex = new THREE.CanvasTexture(workCanvas);
@@ -492,16 +554,19 @@ export class ProceduralFaceRig {
     tex.anisotropy = 4;
     tex.needsUpdate = true;
 
-    this.clonedMat.map = tex;
-    this.clonedMat.needsUpdate = true;
+    for (const mat of this.clonedMats) {
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
 
     this.origCanvas = origCanvas;
     this.origImageData = origImageData;
+    this.workCanvas = workCanvas;
     this.workCtx = workCtx;
     this.canvasTexture = tex;
     this.texW = w;
     this.texH = h;
-    this.island = this.computeIslandBounds();
+    this.frontUvRect = this.computeFrontUvRect();
     this.textureReady = true;
     return true;
   }
@@ -517,7 +582,7 @@ export class ProceduralFaceRig {
 
     const index = this.headMesh.geometry.index;
     const triCount = Math.floor((index ? index.count : pos.count) / 3);
-    const radius = Math.max(this.headSize.x * 0.14, 0.1);
+    const radius = Math.max(this.headSize.x * 0.2, 0.14);
     const anchorVec = new THREE.Vector3(anchorPt.x, anchorPt.y, anchorPt.z);
 
     const v0 = new THREE.Vector3();
@@ -585,7 +650,6 @@ export class ProceduralFaceRig {
     if (sumW < 1e-6) return { axis: 'y', upSign: defaultUpSign };
     const du = sumUx / sumW;
     const dv = sumUy / sumW;
-    // Canvas Y goes top-down, so flip dv sign when tex.flipY is true
     const dCanvasX = du * this.texW;
     const dCanvasY = (this.flipY ? -dv : dv) * this.texH;
 
@@ -595,154 +659,137 @@ export class ProceduralFaceRig {
     return { axis: 'y', upSign: dCanvasY >= 0 ? 1 : -1 };
   }
 
-  private raycastFrontWithUv(x: number, y: number): FacePinPoint | null {
-    const temp = new THREE.Mesh(this.headMesh.geometry, this.headMesh.material);
-    temp.updateMatrixWorld(true);
-    const origin = new THREE.Vector3(x, y, this.headBox.max.z + 2.0);
-    const dir = new THREE.Vector3(0, 0, -1);
-    this.raycaster.set(origin, dir);
-    const hits = this.raycaster.intersectObject(temp, false);
-    if (hits.length > 0 && hits[0].uv) {
-      const p = hits[0].point;
-      const uv = hits[0].uv;
-      return {
-        point: { x: p.x, y: p.y, z: p.z },
-        uv: { u: uv.x, v: uv.y },
-      };
-    }
-    return null;
-  }
-
-  private detectInitialAnchorsOffscreen(renderer: THREE.WebGLRenderer): FaceAnchors | null {
-    if (!this.origMap) return null;
-
-    const res = DETECT_RES;
-    const rt = new THREE.WebGLRenderTarget(res, res, {
-      minFilter: THREE.LinearFilter,
-      magFilter: THREE.LinearFilter,
-      format: THREE.RGBAFormat,
-    });
-
-    const offScene = new THREE.Scene();
-    offScene.add(new THREE.AmbientLight(0xffffff, 1));
-    const flatMat = new THREE.MeshBasicMaterial({
-      map: this.origMap,
-      side: THREE.DoubleSide,
-    });
-    const tempMesh = new THREE.Mesh(this.headMesh.geometry, flatMat);
-    offScene.add(tempMesh);
-
-    const padX = this.headSize.x * 0.04;
-    const padY = this.headSize.y * 0.04;
-    const orthoMinX = this.headBox.min.x - padX;
-    const orthoMaxX = this.headBox.max.x + padX;
-    const orthoMinY = this.headBox.min.y - padY;
-    const orthoMaxY = this.headBox.max.y + padY;
-
-    const ortho = new THREE.OrthographicCamera(
-      orthoMinX,
-      orthoMaxX,
-      orthoMaxY,
-      orthoMinY,
-      0.1,
-      this.headSize.z + 10
-    );
-    ortho.position.set(this.headCenter.x, this.headCenter.y, this.headBox.max.z + 4);
-    ortho.lookAt(this.headCenter.x, this.headCenter.y, this.headCenter.z);
-
-    const prevTarget = renderer.getRenderTarget();
-    const prevClearColor = new THREE.Color();
-    renderer.getClearColor(prevClearColor);
-    const prevClearAlpha = renderer.getClearAlpha();
-
-    const pixels = new Uint8Array(res * res * 4);
-    try {
-      renderer.setRenderTarget(rt);
-      renderer.setClearColor(0x000000, 0);
-      renderer.clear();
-      renderer.render(offScene, ortho);
-      renderer.readRenderTargetPixels(rt, 0, 0, res, res, pixels);
-    } finally {
-      renderer.setRenderTarget(prevTarget);
-      renderer.setClearColor(prevClearColor, prevClearAlpha);
-      flatMat.dispose();
-      rt.dispose();
-    }
+  private sampleSkinMedianInFrontRect(): {
+    skinR: number;
+    skinG: number;
+    skinB: number;
+    skinLuma: number;
+  } | null {
+    if (!this.origImageData || !this.frontUvRect) return null;
+    const data = this.origImageData.data;
+    const rect = this.frontUvRect;
+    const stepX = Math.max(1, Math.floor(rect.w / 32));
+    const stepY = Math.max(1, Math.floor(rect.h / 32));
 
     const rs: number[] = [];
     const gs: number[] = [];
     const bs: number[] = [];
-    for (let y = Math.floor(res * 0.2); y < Math.floor(res * 0.85); y += 3) {
-      for (let x = Math.floor(res * 0.2); x < Math.floor(res * 0.8); x += 3) {
-        const idx = (y * res + x) * 4;
-        if (pixels[idx + 3] < 200) continue;
-        rs.push(pixels[idx]);
-        gs.push(pixels[idx + 1]);
-        bs.push(pixels[idx + 2]);
+    for (let y = rect.minY; y <= rect.maxY; y += stepY) {
+      for (let x = rect.minX; x <= rect.maxX; x += stepX) {
+        const idx = (y * this.texW + x) * 4;
+        if (data[idx + 3] < 200) continue;
+        rs.push(data[idx]);
+        gs.push(data[idx + 1]);
+        bs.push(data[idx + 2]);
       }
     }
-    if (rs.length < 20) return null;
+    if (rs.length < 10) return null;
 
     const skinR = median(rs);
     const skinG = median(gs);
     const skinB = median(bs);
     const skinLuma = 0.299 * skinR + 0.587 * skinG + 0.114 * skinB;
+    return { skinR, skinG, skinB, skinLuma };
+  }
 
-    const contrast = new Float32Array(res * res);
-    for (let y = 0; y < res; y++) {
-      for (let x = 0; x < res; x++) {
-        const idx = (y * res + x) * 4;
-        if (pixels[idx + 3] < 200) continue;
-        const r = pixels[idx];
-        const g = pixels[idx + 1];
-        const b = pixels[idx + 2];
+  /**
+   * Direct 2D feature detection strictly inside `frontUvRect`.
+   * Zero offscreen WebGL camera math — guaranteed to land inside the head's real atlas crop.
+   */
+  private detectAnchorsInFrontRect(
+    skinR: number,
+    skinG: number,
+    skinB: number,
+    skinLuma: number
+  ): FaceAnchors {
+    const rect = this.frontUvRect!;
+    const data = this.origImageData!.data;
+    const texW = this.texW;
+    const orient = this.computeLocalUvOrientation(this.headCenter);
+    const upIsTop = orient.axis === 'y' && orient.upSign < 0;
+
+    // Build contrast score array inside frontUvRect
+    const contrast = new Float32Array(rect.w * rect.h);
+    for (let ry = 0; ry < rect.h; ry++) {
+      const py = rect.minY + ry;
+      for (let rx = 0; rx < rect.w; rx++) {
+        const px = rect.minX + rx;
+        const idx = (py * texW + px) * 4;
+        if (data[idx + 3] < 200) continue;
+        const r = data[idx];
+        const g = data[idx + 1];
+        const b = data[idx + 2];
         const luma = 0.299 * r + 0.587 * g + 0.114 * b;
         const dr = r - skinR;
         const dg = g - skinG;
         const db = b - skinB;
         const dist = Math.sqrt(dr * dr + dg * dg + db * db);
         if (skinLuma - luma > 28 || dist > 68) {
-          contrast[y * res + x] = dist;
+          contrast[ry * rect.w + rx] = dist;
         }
       }
     }
 
-    const sampleBox = (cx: number, cy: number, half: number): number => {
+    const scoreBox = (cx: number, cy: number, half: number): number => {
       let sum = 0;
-      for (let yy = Math.max(0, cy - half); yy <= Math.min(res - 1, cy + half); yy += 2) {
-        for (let xx = Math.max(0, cx - half); xx <= Math.min(res - 1, cx + half); xx += 2) {
-          sum += contrast[yy * res + xx];
+      const y0 = Math.max(0, cy - half);
+      const y1 = Math.min(rect.h - 1, cy + half);
+      const x0 = Math.max(0, cx - half);
+      const x1 = Math.min(rect.w - 1, cx + half);
+      for (let yy = y0; yy <= y1; yy++) {
+        for (let xx = x0; xx <= x1; xx++) {
+          sum += contrast[yy * rect.w + xx];
         }
       }
       return sum;
     };
 
-    const midX = Math.floor(res * 0.5);
-    let bestEyeScore = 0;
-    let bestEyeXOff = Math.round(res * 0.18);
-    let bestEyeY = Math.round(res * 0.56);
+    const halfWin = Math.max(3, Math.round(Math.min(rect.w, rect.h) * 0.04));
+    const midX = Math.floor(rect.w * 0.5);
 
-    for (let y = Math.floor(res * 0.42); y <= Math.floor(res * 0.72); y += 3) {
-      for (let dx = Math.floor(res * 0.1); dx <= Math.floor(res * 0.3); dx += 3) {
-        const lScore = sampleBox(midX - dx, y, 5);
-        const rScore = sampleBox(midX + dx, y, 5);
+    // Search symmetric eye pair in upper-middle band (respecting upSign)
+    const eyeYStart = upIsTop ? Math.floor(rect.h * 0.24) : Math.floor(rect.h * 0.42);
+    const eyeYEnd = upIsTop ? Math.floor(rect.h * 0.62) : Math.floor(rect.h * 0.78);
+    const dxStart = Math.max(6, Math.floor(rect.w * 0.1));
+    const dxEnd = Math.max(dxStart + 2, Math.floor(rect.w * 0.34));
+
+    let bestEyeScore = 0;
+    let bestEyeDx = Math.round(rect.w * 0.19);
+    let bestEyeY = Math.round(rect.h * (upIsTop ? 0.42 : 0.58));
+
+    for (let y = eyeYStart; y <= eyeYEnd; y += 2) {
+      for (let dx = dxStart; dx <= dxEnd; dx += 2) {
+        const lScore = scoreBox(midX - dx, y, halfWin);
+        const rScore = scoreBox(midX + dx, y, halfWin);
         const score = Math.min(lScore, rScore) * 0.7 + (lScore + rScore) * 0.15;
         if (score > bestEyeScore) {
           bestEyeScore = score;
-          bestEyeXOff = dx;
+          bestEyeDx = dx;
           bestEyeY = y;
         }
       }
     }
 
+    // Search centered mouth below detected eyes
+    const mouthGap = Math.max(8, Math.floor(rect.h * 0.12));
+    const mouthYStart = upIsTop
+      ? Math.min(rect.h - 4, bestEyeY + mouthGap)
+      : Math.floor(rect.h * 0.14);
+    const mouthYEnd = upIsTop
+      ? Math.floor(rect.h * 0.88)
+      : Math.max(mouthYStart, bestEyeY - mouthGap);
+    const mouthXStart = Math.floor(rect.w * 0.36);
+    const mouthXEnd = Math.floor(rect.w * 0.64);
+
     let bestMouthScore = 0;
     let bestMouthX = midX;
-    let bestMouthY = Math.max(Math.floor(res * 0.22), bestEyeY - Math.floor(res * 0.24));
-    const maxMouthY = Math.min(Math.floor(res * 0.46), bestEyeY - Math.floor(res * 0.12));
+    let bestMouthY = upIsTop
+      ? Math.min(rect.h - 4, Math.round(bestEyeY + rect.h * 0.24))
+      : Math.max(4, Math.round(bestEyeY - rect.h * 0.24));
 
-    for (let y = Math.floor(res * 0.14); y <= maxMouthY; y += 3) {
-      for (let x = Math.floor(res * 0.38); x <= Math.floor(res * 0.62); x += 3) {
-        const score = sampleBox(x, y, 5);
+    for (let y = mouthYStart; y <= mouthYEnd; y += 2) {
+      for (let x = mouthXStart; x <= mouthXEnd; x += 2) {
+        const score = scoreBox(x, y, halfWin);
         if (score > bestMouthScore) {
           bestMouthScore = score;
           bestMouthX = x;
@@ -751,21 +798,20 @@ export class ProceduralFaceRig {
       }
     }
 
-    const toWorldX = (px: number) =>
-      THREE.MathUtils.lerp(orthoMinX, orthoMaxX, (px + 0.5) / res);
-    const toWorldY = (py: number) =>
-      THREE.MathUtils.lerp(orthoMinY, orthoMaxY, (py + 0.5) / res);
+    const toPin = (rx: number, ry: number, localX: number, localY: number): FacePinPoint => ({
+      point: { x: localX, y: localY, z: this.headBox.max.z },
+      uv: this.pxToUv(rect.minX + rx, rect.minY + ry),
+    });
 
-    const le = this.raycastFrontWithUv(toWorldX(midX - bestEyeXOff), toWorldY(bestEyeY));
-    const re = this.raycastFrontWithUv(toWorldX(midX + bestEyeXOff), toWorldY(bestEyeY));
-    const mo = this.raycastFrontWithUv(toWorldX(bestMouthX), toWorldY(bestMouthY));
-    if (!le || !re || !mo) return null;
+    const eyeLocalY = this.headCenter.y + this.headSize.y * 0.06;
+    const eyeLocalHalf = this.headSize.x * 0.2;
+    const mouthLocalY = this.headCenter.y - this.headSize.y * 0.2;
 
     return {
-      leftEye: le,
-      rightEye: re,
-      mouth: mo,
-      source: bestEyeScore > 800 ? 'auto' : 'default',
+      leftEye: toPin(midX - bestEyeDx, bestEyeY, this.headCenter.x - eyeLocalHalf, eyeLocalY),
+      rightEye: toPin(midX + bestEyeDx, bestEyeY, this.headCenter.x + eyeLocalHalf, eyeLocalY),
+      mouth: toPin(bestMouthX, bestMouthY, this.headCenter.x, mouthLocalY),
+      source: bestEyeScore > 600 ? 'auto' : 'default',
     };
   }
 
@@ -777,8 +823,8 @@ export class ProceduralFaceRig {
     skinB: number,
     skinLuma: number
   ): FeatureBox2D | null {
-    if (!this.origImageData || !this.island) return null;
-    const isl = this.island;
+    if (!this.origImageData || !this.frontUvRect) return null;
+    const rect = this.frontUvRect;
     const data = this.origImageData.data;
     const w = this.texW;
     const { px, py } = this.uvToPx(pin.uv);
@@ -786,16 +832,16 @@ export class ProceduralFaceRig {
 
     const winHalfX = Math.max(
       8,
-      Math.round(isl.w * (kind === 'mouth' ? 0.16 : 0.18))
+      Math.round(rect.w * (kind === 'mouth' ? 0.16 : 0.18))
     );
     const winHalfY = Math.max(
       8,
-      Math.round(isl.h * (kind === 'mouth' ? 0.14 : 0.15))
+      Math.round(rect.h * (kind === 'mouth' ? 0.15 : 0.15))
     );
-    const minX = Math.max(isl.minX, px - winHalfX);
-    const maxX = Math.min(isl.maxX, px + winHalfX);
-    const minY = Math.max(isl.minY, py - winHalfY);
-    const maxY = Math.min(isl.maxY, py + winHalfY);
+    const minX = Math.max(rect.minX, px - winHalfX);
+    const maxX = Math.min(rect.maxX, px + winHalfX);
+    const minY = Math.max(rect.minY, py - winHalfY);
+    const maxY = Math.min(rect.maxY, py + winHalfY);
 
     const isFeature = (x: number, y: number): boolean => {
       const idx = (y * w + x) * 4;
@@ -811,8 +857,7 @@ export class ProceduralFaceRig {
       return skinLuma - luma > 28 || dist > 68;
     };
 
-    // Find nearest feature pixel to the pin UV inside a tight seed radius
-    const seedR = Math.max(5, Math.round(Math.min(isl.w, isl.h) * 0.08));
+    const seedR = Math.max(5, Math.round(Math.min(rect.w, rect.h) * 0.08));
     let seedX = -1;
     let seedY = -1;
     let bestD2 = seedR * seedR + 1;
@@ -828,21 +873,20 @@ export class ProceduralFaceRig {
       }
     }
 
-    const padMargin = Math.max(2, Math.round(Math.min(isl.w, isl.h) * 0.024));
+    const padMargin = Math.max(2, Math.round(Math.min(rect.w, rect.h) * 0.024));
 
     if (seedX < 0) {
-      // Fallback box centered around clicked UV
-      const fw = Math.max(10, Math.round(isl.w * (kind === 'mouth' ? 0.14 : 0.18)));
-      const fh = Math.max(8, Math.round(isl.h * (kind === 'mouth' ? 0.12 : 0.14)));
-      const bx = Math.max(isl.minX, Math.min(isl.maxX - fw, Math.round(px - fw * 0.5)));
-      const by = Math.max(isl.minY, Math.min(isl.maxY - fh, Math.round(py - fh * 0.5)));
+      const fw = Math.max(10, Math.round(rect.w * (kind === 'mouth' ? 0.14 : 0.18)));
+      const fh = Math.max(8, Math.round(rect.h * (kind === 'mouth' ? 0.12 : 0.14)));
+      const bx = Math.max(rect.minX, Math.min(rect.maxX - fw, Math.round(px - fw * 0.5)));
+      const by = Math.max(rect.minY, Math.min(rect.maxY - fh, Math.round(py - fh * 0.5)));
       return { x: bx, y: by, w: fw, h: fh, ...orient };
     }
 
-    // 2D connected-component BFS inside the local window with small gap bridging (1-2px)
-    const bridge = Math.max(1, Math.min(2, Math.round(Math.min(isl.w, isl.h) * 0.014)));
-    const boxW = maxX - minX + 1;
-    const boxH = maxY - minY + 1;
+    // 2D connected-component BFS with 1-2px gap bridging (keeps hollow :o mouths unified)
+    const bridge = Math.max(1, Math.min(2, Math.round(Math.min(rect.w, rect.h) * 0.015)));
+    const boxW = Math.max(1, maxX - minX + 1);
+    const boxH = Math.max(1, maxY - minY + 1);
     const visited = new Uint8Array(boxW * boxH);
     const qx: number[] = [seedX];
     const qy: number[] = [seedY];
@@ -880,10 +924,10 @@ export class ProceduralFaceRig {
       }
     }
 
-    const x0 = Math.max(isl.minX, bMinX - padMargin);
-    const y0 = Math.max(isl.minY, bMinY - padMargin);
-    const x1 = Math.min(isl.maxX, bMaxX + padMargin);
-    const y1 = Math.min(isl.maxY, bMaxY + padMargin);
+    const x0 = Math.max(rect.minX, bMinX - padMargin);
+    const y0 = Math.max(rect.minY, bMinY - padMargin);
+    const x1 = Math.min(rect.maxX, bMaxX + padMargin);
+    const y1 = Math.min(rect.maxY, bMaxY + padMargin);
 
     return {
       x: x0,
@@ -895,65 +939,42 @@ export class ProceduralFaceRig {
   }
 
   private buildBoxesFromAnchors(): void {
-    if (!this.anchors || !this.origImageData || !this.island) return;
+    if (!this.anchors || !this.origImageData || !this.frontUvRect) return;
 
-    const data = this.origImageData.data;
-    const isl = this.island;
-    const w = this.texW;
-    const stepX = Math.max(1, Math.floor(isl.w / 32));
-    const stepY = Math.max(1, Math.floor(isl.h / 32));
-
-    const rs: number[] = [];
-    const gs: number[] = [];
-    const bs: number[] = [];
-    for (let y = isl.minY; y <= isl.maxY; y += stepY) {
-      for (let x = isl.minX; x <= isl.maxX; x += stepX) {
-        const idx = (y * w + x) * 4;
-        if (data[idx + 3] < 200) continue;
-        rs.push(data[idx]);
-        gs.push(data[idx + 1]);
-        bs.push(data[idx + 2]);
-      }
-    }
-    if (rs.length < 10) return;
-
-    const skinR = median(rs);
-    const skinG = median(gs);
-    const skinB = median(bs);
-    const skinLuma = 0.299 * skinR + 0.587 * skinG + 0.114 * skinB;
+    const skin = this.sampleSkinMedianInFrontRect();
+    if (!skin) return;
 
     this.leftEyeBox = this.detectBoxIn2D(
       this.anchors.leftEye,
       'eye',
-      skinR,
-      skinG,
-      skinB,
-      skinLuma
+      skin.skinR,
+      skin.skinG,
+      skin.skinB,
+      skin.skinLuma
     );
     this.rightEyeBox = this.detectBoxIn2D(
       this.anchors.rightEye,
       'eye',
-      skinR,
-      skinG,
-      skinB,
-      skinLuma
+      skin.skinR,
+      skin.skinG,
+      skin.skinB,
+      skin.skinLuma
     );
     this.mouthBox = this.detectBoxIn2D(
       this.anchors.mouth,
       'mouth',
-      skinR,
-      skinG,
-      skinB,
-      skinLuma
+      skin.skinR,
+      skin.skinG,
+      skin.skinB,
+      skin.skinLuma
     );
 
     console.log('[face-rig]', {
-      mode: '2d-canvas-box-scale',
-      canvasSize: [this.texW, this.texH],
+      canvasReady: this.textureReady,
+      origSize: [this.texW, this.texH],
       flipY: this.flipY,
-      uvIslandPx: isl,
+      frontUvRect: this.frontUvRect,
       source: this.anchors.source,
-      skinRgb: [Math.round(skinR), Math.round(skinG), Math.round(skinB)],
       boxes: {
         leftEye: this.leftEyeBox,
         rightEye: this.rightEyeBox,
@@ -974,7 +995,7 @@ export class ProceduralFaceRig {
     ctx.imageSmoothingQuality = 'high';
 
     if (axis === 'y') {
-      // Lower-third pivot for eyes so upper eyelid sweeps down naturally
+      // Lower-third pivot for eyes so upper eyelid closes downward naturally
       const pivotRatio = isEye ? (upSign < 0 ? 0.72 : 0.28) : 0.5;
       const dstH = Math.max(1, h * scale);
       const pivotY = y + h * pivotRatio;
@@ -1015,6 +1036,46 @@ export class ProceduralFaceRig {
     }
   }
 
+  private renderMiniPreview(): void {
+    if (
+      !this.previewCanvas ||
+      !this.previewCtx ||
+      !this.workCanvas ||
+      !this.frontUvRect
+    ) {
+      return;
+    }
+
+    const pCanvas = this.previewCanvas;
+    const pCtx = this.previewCtx;
+    const rect = this.frontUvRect;
+    const pw = pCanvas.width;
+    const ph = pCanvas.height;
+
+    pCtx.clearRect(0, 0, pw, ph);
+    pCtx.fillStyle = '#0d0e12';
+    pCtx.fillRect(0, 0, pw, ph);
+
+    const scale = Math.min(pw / rect.w, ph / rect.h);
+    const dw = rect.w * scale;
+    const dh = rect.h * scale;
+    const dx = (pw - dw) * 0.5;
+    const dy = (ph - dh) * 0.5;
+
+    pCtx.imageSmoothingEnabled = true;
+    pCtx.drawImage(
+      this.workCanvas,
+      rect.minX,
+      rect.minY,
+      rect.w,
+      rect.h,
+      dx,
+      dy,
+      dw,
+      dh
+    );
+  }
+
   private renderCanvas(
     leftScale: number,
     rightScale: number,
@@ -1049,7 +1110,7 @@ export class ProceduralFaceRig {
       entries.push({ box: this.mouthBox, scale: mouthScale, isEye: false, color: '#fb7185' });
     }
 
-    // 1. Restore padded clear regions for all boxes from immutable origCanvas first
+    // 1. Restore padded clear regions for all boxes from immutable origCanvas
     for (const { box } of entries) {
       const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.35) : 0) + 4;
       const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.35) : 0) + 4;
@@ -1060,7 +1121,7 @@ export class ProceduralFaceRig {
       ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
     }
 
-    // 2. Draw each box scaled with clean 1px edge border fills
+    // 2. Draw each scaled box
     for (const { box, scale, isEye } of entries) {
       if (Math.abs(scale - 1.0) >= 0.002) {
         this.drawScaledBox(ctx, orig, box, scale, isEye);
@@ -1073,15 +1134,21 @@ export class ProceduralFaceRig {
       ctx.lineWidth = 1;
       for (const { box, color } of entries) {
         ctx.strokeStyle = color;
-        ctx.strokeRect(box.x + 0.5, box.y + 0.5, Math.max(1, box.w - 1), Math.max(1, box.h - 1));
+        ctx.strokeRect(
+          box.x + 0.5,
+          box.y + 0.5,
+          Math.max(1, box.w - 1),
+          Math.max(1, box.h - 1)
+        );
       }
       ctx.restore();
+      this.renderMiniPreview();
     }
 
     this.canvasTexture.needsUpdate = true;
   }
 
-  public update(dt: number, input: FaceRigInput, renderer: THREE.WebGLRenderer): void {
+  public update(dt: number, input: FaceRigInput, _renderer?: THREE.WebGLRenderer): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
     if (!this.textureReady) {
@@ -1102,9 +1169,14 @@ export class ProceduralFaceRig {
 
     if ((this.pendingAutoDetect || this.pendingBoxBuild) && !this.pausedForPinning) {
       if (this.pendingAutoDetect) {
-        const detected = this.detectInitialAnchorsOffscreen(renderer);
-        if (detected) {
-          this.anchors = detected;
+        const skin = this.sampleSkinMedianInFrontRect();
+        if (skin) {
+          this.anchors = this.detectAnchorsInFrontRect(
+            skin.skinR,
+            skin.skinG,
+            skin.skinB,
+            skin.skinLuma
+          );
           this.onAnchorsChanged?.(this.getAnchors()!);
         }
         this.pendingAutoDetect = false;
@@ -1206,5 +1278,7 @@ export class ProceduralFaceRig {
     this.clearPinMarkers();
     this.markerGroup.removeFromParent();
     this.renderCanvas(1, 1, 1, false);
+    this.previewCanvas = null;
+    this.previewCtx = null;
   }
 }

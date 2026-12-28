@@ -93,6 +93,7 @@ export async function loadAvatarFromPayload(
   const cleanedMtl = preprocessRobloxMtl(payload.mtlText);
 
   const mtlLoader = new MTLLoader();
+  mtlLoader.setCrossOrigin('anonymous');
   mtlLoader.setResourcePath(HASH_RESOURCE_PATH);
 
   const materials = mtlLoader.parse(cleanedMtl, HASH_RESOURCE_PATH);
