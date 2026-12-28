@@ -15,6 +15,11 @@ import {
 } from './scene/viewer';
 import { CanvasVideoRecorder } from './recording/videoRecorder';
 import {
+  AvatarReactionSprites,
+  ReactionDetector,
+  type ReactionType,
+} from './scene/reactionSprites';
+import {
   getOrCreateObsRoomId,
   loadAppSettings,
   loadAvatarProfile,
@@ -71,6 +76,13 @@ const TOUR_STEPS: TourStep[] = [
     openTab: 'scene',
     highlightTabs: ['scene'],
   },
+  {
+    title: 'Record Video',
+    description:
+      'Export directly as MP4 with a 3-2-1 countdown from Scene → Record Video. Pick Green or Magenta for easy Chroma Key in CapCut or Premiere, and turn on Audio → Noise Suppression for cleaner voice.',
+    openTab: 'scene',
+    highlightTabs: ['scene', 'audio'],
+  },
 ];
 
 const MAX_PERSISTED_BG_BYTES = 3.2 * 1024 * 1024;
@@ -122,6 +134,7 @@ function runOverlayMode(): void {
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
+  let activeReactions: AvatarReactionSprites | null = null;
   let loadedUsername = '';
   let loadingUsername = '';
   let loadSeq = 0;
@@ -129,6 +142,8 @@ function runOverlayMode(): void {
   let latestFrame: SyncFramePacket | null = null;
   let idleSwayEnabled = true;
   let armSwayRatio = 1;
+  let reactionsEnabled = true;
+  let lastAppliedReactionId = 0;
 
   const applyStateToLoadedAvatar = (state: SyncStatePacket): void => {
     viewer.setLightingPreset(state.lightingPreset);
@@ -136,6 +151,8 @@ function runOverlayMode(): void {
     viewer.setCameraPose(state.camera);
     idleSwayEnabled = state.idleSway ?? true;
     armSwayRatio = state.armSway ?? armSwayRatio;
+    reactionsEnabled = state.reactionsEnabled ?? reactionsEnabled;
+    activeReactions?.setEnabled(reactionsEnabled);
 
     if (activeRig) {
       if (Math.abs(activeRig.getNeckRatio() - state.neckRatio) > 0.001) {
@@ -194,6 +211,10 @@ function runOverlayMode(): void {
         activeFaceRig.dispose();
         activeFaceRig = null;
       }
+      if (activeReactions) {
+        activeReactions.dispose();
+        activeReactions = null;
+      }
 
       const synced = pendingState;
       const initialCamera = synced
@@ -206,6 +227,10 @@ function runOverlayMode(): void {
       activeRig = result.rig;
       loadedUsername = result.user.name.toLowerCase();
       loadingUsername = '';
+
+      activeReactions = new AvatarReactionSprites(result.rig.getFramingMetrics());
+      activeReactions.setEnabled(reactionsEnabled);
+      result.root.add(activeReactions.group);
 
       const headAnchor = result.rig.getHeadSurfaceAnchor();
       if (headAnchor.headMesh) {
@@ -240,6 +265,8 @@ function runOverlayMode(): void {
       viewer.setBrightness(state.brightness);
       idleSwayEnabled = state.idleSway ?? true;
       armSwayRatio = state.armSway ?? armSwayRatio;
+      reactionsEnabled = state.reactionsEnabled ?? reactionsEnabled;
+      activeReactions?.setEnabled(reactionsEnabled);
 
       const nextUser = state.username.trim().toLowerCase();
       if (!nextUser) return;
@@ -321,10 +348,23 @@ function runOverlayMode(): void {
         });
       }
     }
+
+    if (activeReactions) {
+      if (
+        latestFrame?.reactionId &&
+        latestFrame.reactionType &&
+        latestFrame.reactionId > lastAppliedReactionId
+      ) {
+        lastAppliedReactionId = latestFrame.reactionId;
+        activeReactions.trigger(latestFrame.reactionType);
+      }
+      activeReactions.update(dt);
+    }
   });
 
   window.addEventListener('beforeunload', () => {
     syncClient.dispose();
+    activeReactions?.dispose();
     activeFaceRig?.dispose();
     viewer.dispose();
   });
@@ -447,9 +487,10 @@ function runControlMode(): void {
 
   <div id="tour-card" class="tour-card" role="dialog" aria-labelledby="tour-title" hidden>
     <div class="tour-top">
-      <span id="tour-step-badge" class="tour-step-badge">Step 1 of 4</span>
+      <span id="tour-step-badge" class="tour-step-badge">Step 1 of 5</span>
       <div id="tour-dots" class="tour-dots" aria-hidden="true">
         <span class="tour-dot active"></span>
+        <span class="tour-dot"></span>
         <span class="tour-dot"></span>
         <span class="tour-dot"></span>
         <span class="tour-dot"></span>
@@ -743,6 +784,22 @@ function runControlMode(): void {
             <input id="arm-sway-slider" class="slider" type="range" min="0" max="100" step="5" value="100" />
           </div>
         </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <span class="label">Reactions</span>
+            <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Reactions toggle">
+              <button class="seg-btn seg-btn-mini active" type="button" data-reactions-mode="on">On</button>
+              <button class="seg-btn seg-btn-mini" type="button" data-reactions-mode="off">Off</button>
+            </div>
+          </div>
+          <p class="subtle-note">Shows flat comic icons beside your head when you smile, frown, or look surprised.</p>
+          <div class="btn-grid-3">
+            <button class="mini-btn mini-btn-tall" type="button" data-test-reaction="smile">Smile</button>
+            <button class="mini-btn mini-btn-tall" type="button" data-test-reaction="frown">Frown</button>
+            <button class="mini-btn mini-btn-tall" type="button" data-test-reaction="surprise">Surprise</button>
+          </div>
+        </section>
       </div>
 
       <!-- TAB 3: AUDIO -->
@@ -963,6 +1020,12 @@ function runControlMode(): void {
   const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
   const armSwaySlider = document.querySelector<HTMLInputElement>('#arm-sway-slider')!;
   const armSwayValue = document.querySelector<HTMLSpanElement>('#arm-sway-value')!;
+  const reactionsModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-reactions-mode]')
+  );
+  const testReactionButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-test-reaction]')
+  );
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
   const micDeviceSelect = document.querySelector<HTMLSelectElement>('#mic-device-select')!;
   const noiseModeButtons = Array.from(
@@ -1048,11 +1111,16 @@ function runControlMode(): void {
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
+  let activeReactions: AvatarReactionSprites | null = null;
+  const reactionDetector = new ReactionDetector();
   let activeUsername = '';
   let activeCameraPreset: CameraPreset | null = 'bust';
   let faceRigEnabled = true;
   let idleSwayEnabled = appSettings.idleSway;
   let armSwayRatio = appSettings.armSway;
+  let reactionsEnabled = appSettings.reactionsEnabled;
+  let reactionSeq = 0;
+  let lastReactionType: ReactionType | undefined;
   let showFaceBoxes = false;
   let activePinStep: 0 | 1 | 2 | 3 = 0;
   let collectedPins: Partial<{
@@ -1212,6 +1280,7 @@ function runControlMode(): void {
       neckRatio: activeRig.getNeckRatio(),
       idleSway: idleSwayEnabled,
       armSway: armSwayRatio,
+      reactionsEnabled,
       faceRigEnabled,
       faceRigSettings: activeFaceRig?.getSettings() ?? {
         intensity: 1,
@@ -1310,6 +1379,27 @@ function runControlMode(): void {
     for (const b of swayModeButtons) {
       b.classList.toggle('active', b.dataset.swayMode === (enabled ? 'on' : 'off'));
     }
+  }
+
+  function syncReactionsButtons(enabled: boolean): void {
+    reactionsEnabled = enabled;
+    for (const b of reactionsModeButtons) {
+      b.classList.toggle('active', b.dataset.reactionsMode === (enabled ? 'on' : 'off'));
+    }
+    for (const b of testReactionButtons) {
+      b.disabled = !enabled;
+    }
+    activeReactions?.setEnabled(enabled);
+    if (!enabled) {
+      reactionDetector.reset();
+    }
+  }
+
+  function triggerReaction(type: ReactionType): void {
+    if (!reactionsEnabled || !activeReactions) return;
+    activeReactions.trigger(type);
+    reactionSeq += 1;
+    lastReactionType = type;
   }
 
   function renderRecentChips(): void {
@@ -1935,6 +2025,7 @@ function runControlMode(): void {
   setBrightnessValue(appSettings.brightness, false);
   setBackgroundMode(appSettings.backgroundMode, false);
   syncSwayButtons(appSettings.idleSway);
+  syncReactionsButtons(appSettings.reactionsEnabled);
 
   smoothingRatio = appSettings.smoothing;
   smoothingSlider.value = String(Math.round(smoothingRatio * 100));
@@ -2056,6 +2147,22 @@ function runControlMode(): void {
       );
     }
 
+    if (activeReactions) {
+      if (reactionsEnabled && faceTracker.isActive() && !pinning && faceState) {
+        const triggered = reactionDetector.update(
+          dt,
+          faceState.blendshapes,
+          micReading.speaking > 0.08
+        );
+        if (triggered) {
+          triggerReaction(triggered);
+        }
+      } else {
+        reactionDetector.reset();
+      }
+      activeReactions.update(dt);
+    }
+
     if (activeRig) {
       const anim = activeFaceRig?.getAnimationState() ?? {
         blinkL: 0,
@@ -2075,6 +2182,9 @@ function runControlMode(): void {
         blinkL: anim.blinkL,
         blinkR: anim.blinkR,
         mouthOpen: anim.mouthOpen,
+        ...(reactionSeq > 0 && lastReactionType
+          ? { reactionId: reactionSeq, reactionType: lastReactionType }
+          : {}),
       });
     }
   });
@@ -2106,6 +2216,11 @@ function runControlMode(): void {
         activeFaceRig.dispose();
         activeFaceRig = null;
       }
+      if (activeReactions) {
+        activeReactions.dispose();
+        activeReactions = null;
+      }
+      reactionDetector.reset();
 
       const profile = loadAvatarProfile(result.user.name);
       const initialCamera =
@@ -2123,6 +2238,10 @@ function runControlMode(): void {
 
       viewer.setAvatar(result.root, initialCamera, activeRig.getFramingMetrics());
       syncCameraPresetButtons(profile ? profile.cameraPreset : 'bust');
+
+      activeReactions = new AvatarReactionSprites(activeRig.getFramingMetrics());
+      activeReactions.setEnabled(reactionsEnabled);
+      result.root.add(activeReactions.group);
 
       const initialFaceEnabled = profile?.faceRigEnabled ?? true;
       syncFaceModeButtons(initialFaceEnabled);
@@ -2344,6 +2463,24 @@ function runControlMode(): void {
     saveAppSettings(appSettings);
     scheduleSyncState(80);
   });
+
+  for (const btn of reactionsModeButtons) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.reactionsMode === 'on';
+      syncReactionsButtons(next);
+      appSettings.reactionsEnabled = next;
+      saveAppSettings(appSettings);
+      pushSyncStateImmediate();
+    });
+  }
+
+  for (const btn of testReactionButtons) {
+    btn.addEventListener('click', () => {
+      const type = btn.dataset.testReaction as ReactionType | undefined;
+      if (!type || !reactionsEnabled) return;
+      triggerReaction(type);
+    });
+  }
 
   let selectedMicDeviceId = appSettings.micDeviceId;
   let isSwitchingMic = false;
@@ -2995,6 +3132,7 @@ function runControlMode(): void {
     cancelCountdown();
     videoRecorder.dispose();
     controlSync.dispose();
+    activeReactions?.dispose();
     activeFaceRig?.dispose();
     faceTracker.stop();
     micTracker.stop();

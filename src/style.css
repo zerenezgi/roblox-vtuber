@@ -465,6 +465,12 @@ body.overlay-mode .viewport-bg-img {
   gap: 6px;
 }
 
+.btn-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
 .mini-btn {
   height: 28px;
   padding: 0 10px;
