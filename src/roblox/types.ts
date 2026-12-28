@@ -1,4 +1,5 @@
 import type * as THREE from 'three';
+import type { AvatarRig } from './rig';
 
 export interface RobloxUser {
   id: number;
@@ -55,11 +56,22 @@ export interface MeshGroupInfo {
   height: number;
 }
 
+export type PartAssignment = 'head' | 'body';
+
+export interface RigPartInfo extends MeshGroupInfo {
+  autoPart: PartAssignment;
+  part: PartAssignment;
+  isOverridden: boolean;
+}
+
 export interface LoadedAvatarResult {
   root: THREE.Group;
+  rig: AvatarRig;
   user: RobloxUser;
   avatarType: string;
   groupNames: string[];
   groups: MeshGroupInfo[];
   boundingBox: THREE.Box3;
+  totalHeight: number;
+  avatarWidth: number;
 }

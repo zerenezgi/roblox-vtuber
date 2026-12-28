@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { AvatarRig } from './rig';
 import type { AvatarFetchPayload, LoadedAvatarResult, MeshGroupInfo } from './types';
 
 const HASH_RESOURCE_PATH = '/api/roblox/hash/';
@@ -101,12 +102,22 @@ export async function loadAvatarFromPayload(
   objLoader.setMaterials(materials);
 
   const parsedGroup = objLoader.parse(payload.objText);
+  parsedGroup.updateMatrixWorld(true);
 
-  const groupNames: string[] = [];
+  const rawBox = new THREE.Box3().setFromObject(parsedGroup);
+  const center = rawBox.getCenter(new THREE.Vector3());
+  const totalHeight = Math.max(rawBox.max.y - rawBox.min.y, 0.1);
+  const avatarWidth = Math.max(
+    rawBox.max.x - rawBox.min.x,
+    rawBox.max.z - rawBox.min.z,
+    1
+  );
+
+  const meshes: THREE.Mesh[] = [];
+  const usedNames = new Set<string>();
+  const translatedGeometries = new Set<THREE.BufferGeometry>();
+
   parsedGroup.traverse((child) => {
-    if (child.name) {
-      groupNames.push(child.name);
-    }
     if (child instanceof THREE.Mesh) {
       const mat = child.material;
       if (Array.isArray(mat)) {
@@ -116,48 +127,51 @@ export async function loadAvatarFromPayload(
       }
       child.castShadow = false;
       child.receiveShadow = false;
+
+      const baseName = child.name.trim() || `Mesh_${meshes.length + 1}`;
+      let uniqueName = baseName;
+      let suffix = 2;
+      while (usedNames.has(uniqueName)) {
+        uniqueName = `${baseName}_${suffix++}`;
+      }
+      usedNames.add(uniqueName);
+      child.name = uniqueName;
+      child.userData.partName = uniqueName;
+
+      // Bake normalization (center X/Z at 0, feet at y = 0) into geometry for drift-free reparenting
+      if (!translatedGeometries.has(child.geometry)) {
+        child.geometry.translate(-center.x, -rawBox.min.y, -center.z);
+        child.geometry.computeBoundingBox();
+        child.geometry.computeBoundingSphere();
+        translatedGeometries.add(child.geometry);
+      }
+      child.position.set(0, 0, 0);
+      meshes.push(child);
     }
   });
 
-  // Normalize position: center X/Z at 0 and place feet (min.y) on y = 0
-  parsedGroup.updateMatrixWorld(true);
-  const rawBox = new THREE.Box3().setFromObject(parsedGroup);
-  const center = rawBox.getCenter(new THREE.Vector3());
+  const rig = new AvatarRig(meshes, totalHeight, 0.72);
+  rig.root.name = `avatar_${payload.user.name}`;
+  rig.root.updateMatrixWorld(true);
 
-  parsedGroup.position.set(-center.x, -rawBox.min.y, -center.z);
-
-  const root = new THREE.Group();
-  root.name = `avatar_${payload.user.name}`;
-  root.add(parsedGroup);
-  root.updateMatrixWorld(true);
-
-  const boundingBox = new THREE.Box3().setFromObject(root);
-
-  const groups: MeshGroupInfo[] = [];
-  parsedGroup.traverse((child) => {
-    if (child instanceof THREE.Mesh) {
-      const box = new THREE.Box3().setFromObject(child);
-      const minY = Number(box.min.y.toFixed(3));
-      const maxY = Number(box.max.y.toFixed(3));
-      const height = Number((box.max.y - box.min.y).toFixed(3));
-      const centerY = Number(((box.min.y + box.max.y) * 0.5).toFixed(3));
-      groups.push({
-        name: child.name || 'UnnamedMesh',
-        minY,
-        maxY,
-        centerY,
-        height,
-      });
-    }
-  });
-  groups.sort((a, b) => b.minY - a.minY);
+  const boundingBox = new THREE.Box3().setFromObject(rig.root);
+  const groups: MeshGroupInfo[] = rig.getParts().map((p) => ({
+    name: p.name,
+    minY: p.minY,
+    maxY: p.maxY,
+    centerY: p.centerY,
+    height: p.height,
+  }));
 
   return {
-    root,
+    root: rig.root,
+    rig,
     user: payload.user,
     avatarType: payload.meta?.playerAvatarType ?? 'Unknown',
-    groupNames,
+    groupNames: groups.map((g) => g.name),
     groups,
     boundingBox,
+    totalHeight,
+    avatarWidth,
   };
 }

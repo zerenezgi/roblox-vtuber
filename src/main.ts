@@ -1,6 +1,7 @@
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
+import type { AvatarRig } from './roblox/rig';
 import {
   AvatarViewer,
   type BackgroundMode,
@@ -62,12 +63,81 @@ app.innerHTML = `
       </div>
     </section>
 
+    <section id="rig-section" class="section" hidden>
+      <div class="section-head">
+        <span class="label">Segmentation</span>
+        <button id="guide-toggle-btn" class="mini-btn active" type="button" aria-pressed="true">
+          Guide
+        </button>
+      </div>
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="neck-slider">Neck Line</label>
+          <span id="neck-value" class="mono">72%</span>
+        </div>
+        <input
+          id="neck-slider"
+          class="slider"
+          type="range"
+          min="0.50"
+          max="0.90"
+          step="0.01"
+          value="0.72"
+        />
+      </div>
+
+      <details id="parts-details" class="collapsible">
+        <summary class="collapsible-summary">
+          <span>Part Assignment</span>
+          <span id="parts-summary" class="summary-pill mono">0H · 0B</span>
+        </summary>
+        <div class="collapsible-body">
+          <div class="parts-actions">
+            <button id="pick-mode-btn" class="mini-btn" type="button" aria-pressed="false">
+              Click Model
+            </button>
+            <button id="reset-parts-btn" class="mini-btn" type="button">
+              Reset Auto
+            </button>
+          </div>
+          <div id="parts-list" class="parts-list"></div>
+        </div>
+      </details>
+    </section>
+
+    <section id="head-test-section" class="section" hidden>
+      <div class="section-head">
+        <span class="label">Test Head Rotation</span>
+        <button id="reset-head-btn" class="mini-btn" type="button">Reset</button>
+      </div>
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="yaw-slider">Yaw</label>
+          <span id="yaw-value" class="mono">0°</span>
+        </div>
+        <input id="yaw-slider" class="slider" type="range" min="-45" max="45" step="1" value="0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="pitch-slider">Pitch</label>
+          <span id="pitch-value" class="mono">0°</span>
+        </div>
+        <input id="pitch-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="roll-slider">Roll</label>
+          <span id="roll-value" class="mono">0°</span>
+        </div>
+        <input id="roll-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+      </div>
+    </section>
+
     <section class="section">
       <div class="label">Lighting</div>
-      <div class="segmented segmented-3" role="group" aria-label="Lighting preset">
+      <div class="segmented segmented-2" role="group" aria-label="Lighting preset">
         <button class="seg-btn active" type="button" data-light-preset="bright">Bright</button>
         <button class="seg-btn" type="button" data-light-preset="soft">Soft</button>
-        <button class="seg-btn" type="button" data-light-preset="flat">Flat</button>
       </div>
       <div class="slider-row">
         <div class="slider-header">
@@ -79,7 +149,7 @@ app.innerHTML = `
           class="slider"
           type="range"
           min="0.50"
-          max="1.60"
+          max="2.00"
           step="0.05"
           value="1.00"
         />
@@ -118,6 +188,25 @@ const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-na
 const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
 const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
 const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
+
+const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
+const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
+const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
+const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
+const partsSummary = document.querySelector<HTMLSpanElement>('#parts-summary')!;
+const pickModeBtn = document.querySelector<HTMLButtonElement>('#pick-mode-btn')!;
+const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
+const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
+
+const headTestSection = document.querySelector<HTMLElement>('#head-test-section')!;
+const resetHeadBtn = document.querySelector<HTMLButtonElement>('#reset-head-btn')!;
+const yawSlider = document.querySelector<HTMLInputElement>('#yaw-slider')!;
+const yawValue = document.querySelector<HTMLSpanElement>('#yaw-value')!;
+const pitchSlider = document.querySelector<HTMLInputElement>('#pitch-slider')!;
+const pitchValue = document.querySelector<HTMLSpanElement>('#pitch-value')!;
+const rollSlider = document.querySelector<HTMLInputElement>('#roll-slider')!;
+const rollValue = document.querySelector<HTMLSpanElement>('#roll-value')!;
+
 const resetCameraBtn = document.querySelector<HTMLButtonElement>('#reset-camera-btn')!;
 const lightButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-light-preset]')
@@ -130,6 +219,10 @@ const bgButtons = Array.from(
 
 const viewer = new AvatarViewer(viewport);
 
+let activeRig: AvatarRig | null = null;
+let activeGuideRadius = 0.85;
+let guideEnabled = true;
+let pickModeEnabled = false;
 let isLoading = false;
 
 function setStatus(message: string, variant: 'idle' | 'loading' | 'ok' | 'error'): void {
@@ -144,26 +237,73 @@ function setPanelVisible(visible: boolean): void {
 
 function setBackgroundMode(mode: BackgroundMode): void {
   viewer.setBackground(mode);
-  for (const btn of lightButtons) {
-  btn.addEventListener('click', () => {
-    const preset = btn.dataset.lightPreset as LightingPreset | undefined;
-    if (!preset) return;
-    viewer.setLightingPreset(preset);
-    for (const b of lightButtons) {
-      b.classList.toggle('active', b.dataset.lightPreset === preset);
-    }
+  for (const btn of bgButtons) {
+    btn.classList.toggle('active', btn.dataset.bgMode === mode);
+  }
+}
+
+function setPickMode(enabled: boolean): void {
+  pickModeEnabled = enabled;
+  pickModeBtn.classList.toggle('active', enabled);
+  pickModeBtn.setAttribute('aria-pressed', String(enabled));
+  viewer.setPickMode(enabled, (meshName) => {
+    if (!activeRig) return;
+    activeRig.togglePart(meshName);
+    syncRigUI();
   });
 }
 
-brightnessSlider.addEventListener('input', () => {
-  const value = Number.parseFloat(brightnessSlider.value);
-  viewer.setBrightness(value);
-  brightnessValue.textContent = `${Math.round(value * 100)}%`;
-});
+function syncRigUI(): void {
+  if (!activeRig) return;
 
-for (const btn of bgButtons) {
-    btn.classList.toggle('active', btn.dataset.bgMode === mode);
+  const parts = activeRig.getParts();
+  const headCount = parts.filter((p) => p.part === 'head').length;
+  const bodyCount = parts.length - headCount;
+  partsSummary.textContent = `${headCount}H · ${bodyCount}B`;
+
+  viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
+
+  partsList.innerHTML = '';
+  for (const part of parts) {
+    const row = document.createElement('div');
+    row.className = 'part-row';
+
+    const nameEl = document.createElement('span');
+    nameEl.className = 'part-name mono';
+    nameEl.title = `${part.name} (centerY: ${part.centerY})`;
+    nameEl.textContent = part.isOverridden ? `${part.name} *` : part.name;
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'part-pill';
+    btn.dataset.part = part.part;
+    btn.textContent = part.part === 'head' ? 'Head' : 'Body';
+    btn.addEventListener('click', () => {
+      if (!activeRig) return;
+      activeRig.togglePart(part.name);
+      syncRigUI();
+    });
+
+    row.append(nameEl, btn);
+    partsList.appendChild(row);
   }
+}
+
+function applyHeadRotationFromSliders(): void {
+  const yaw = Number.parseFloat(yawSlider.value);
+  const pitch = Number.parseFloat(pitchSlider.value);
+  const roll = Number.parseFloat(rollSlider.value);
+  yawValue.textContent = `${yaw}°`;
+  pitchValue.textContent = `${pitch}°`;
+  rollValue.textContent = `${roll}°`;
+  activeRig?.setHeadRotationDeg(yaw, pitch, roll);
+}
+
+function resetHeadRotationUI(): void {
+  yawSlider.value = '0';
+  pitchSlider.value = '0';
+  rollSlider.value = '0';
+  applyHeadRotationFromSliders();
 }
 
 form.addEventListener('submit', async (event) => {
@@ -191,6 +331,17 @@ form.addEventListener('submit', async (event) => {
     const result = await loadAvatarFromPayload(payload);
 
     viewer.setAvatar(result.root);
+    activeRig = result.rig;
+    activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
+
+    setPickMode(false);
+    neckSlider.value = '0.72';
+    neckValue.textContent = '72%';
+    resetHeadRotationUI();
+    syncRigUI();
+
+    rigSection.hidden = false;
+    headTestSection.hidden = false;
 
     infoDisplayName.textContent = result.user.displayName;
     infoUsername.textContent = `@${result.user.name}`;
@@ -198,7 +349,7 @@ form.addEventListener('submit', async (event) => {
     infoGroups.textContent = String(result.groups.length);
     avatarInfo.hidden = false;
 
-    console.table(result.groups);
+    console.table(result.rig.getParts());
 
     setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
   } catch (err) {
@@ -210,6 +361,36 @@ form.addEventListener('submit', async (event) => {
     loadBtn.textContent = 'Load';
   }
 });
+
+guideToggleBtn.addEventListener('click', () => {
+  guideEnabled = !guideEnabled;
+  guideToggleBtn.classList.toggle('active', guideEnabled);
+  guideToggleBtn.setAttribute('aria-pressed', String(guideEnabled));
+  viewer.setNeckGuideEnabled(guideEnabled);
+});
+
+neckSlider.addEventListener('input', () => {
+  const ratio = Number.parseFloat(neckSlider.value);
+  neckValue.textContent = `${Math.round(ratio * 100)}%`;
+  if (!activeRig) return;
+  activeRig.setNeckRatio(ratio);
+  syncRigUI();
+});
+
+pickModeBtn.addEventListener('click', () => {
+  setPickMode(!pickModeEnabled);
+});
+
+resetPartsBtn.addEventListener('click', () => {
+  if (!activeRig) return;
+  activeRig.resetOverrides();
+  syncRigUI();
+});
+
+yawSlider.addEventListener('input', applyHeadRotationFromSliders);
+pitchSlider.addEventListener('input', applyHeadRotationFromSliders);
+rollSlider.addEventListener('input', applyHeadRotationFromSliders);
+resetHeadBtn.addEventListener('click', resetHeadRotationUI);
 
 for (const btn of lightButtons) {
   btn.addEventListener('click', () => {

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'transparent';
-export type LightingPreset = 'bright' | 'soft' | 'flat';
+export type LightingPreset = 'bright' | 'soft';
 
 interface PresetConfig {
   ambient: number;
@@ -16,31 +16,22 @@ interface PresetConfig {
 
 const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
   bright: {
-    ambient: 0.55,
-    hemi: 0.3,
+    ambient: 0.88,
+    hemi: 0.48,
     hemiSky: 0xffffff,
     hemiGround: 0xd4dce8,
-    key: 0.85,
-    fill: 0.35,
-    rim: 0.35,
+    key: 1.36,
+    fill: 0.56,
+    rim: 0.56,
   },
   soft: {
-    ambient: 0.28,
-    hemi: 0.34,
+    ambient: 0.38,
+    hemi: 0.46,
     hemiSky: 0xf8fbff,
     hemiGround: 0x9aa6bd,
-    key: 1.4,
-    fill: 0.48,
-    rim: 0.55,
-  },
-  flat: {
-    ambient: 1.0,
-    hemi: 0,
-    hemiSky: 0xffffff,
-    hemiGround: 0xffffff,
-    key: 0,
-    fill: 0,
-    rim: 0,
+    key: 1.9,
+    fill: 0.65,
+    rim: 0.74,
   },
 };
 
@@ -76,6 +67,49 @@ function disposeObject3D(root: THREE.Object3D): void {
   geometries.forEach((geo) => geo.dispose());
 }
 
+function createNeckGuide(): THREE.Group {
+  const group = new THREE.Group();
+  group.name = 'neck_guide';
+
+  // Horizontal unit ring (scaled to avatar radius)
+  const segments = 48;
+  const ringPoints: THREE.Vector3[] = [];
+  for (let i = 0; i < segments; i++) {
+    const angle = (i / segments) * Math.PI * 2;
+    ringPoints.push(new THREE.Vector3(Math.cos(angle), 0, Math.sin(angle)));
+  }
+  const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPoints);
+  const ringMat = new THREE.LineBasicMaterial({
+    color: 0x60a5fa,
+    transparent: true,
+    opacity: 0.75,
+    depthTest: false,
+  });
+  const ring = new THREE.LineLoop(ringGeo, ringMat);
+  ring.renderOrder = 10;
+  group.add(ring);
+
+  // Subtle horizontal crosshair lines through pivot
+  const crossGeo = new THREE.BufferGeometry().setFromPoints([
+    new THREE.Vector3(-1.15, 0, 0),
+    new THREE.Vector3(1.15, 0, 0),
+    new THREE.Vector3(0, 0, -1.15),
+    new THREE.Vector3(0, 0, 1.15),
+  ]);
+  const crossMat = new THREE.LineBasicMaterial({
+    color: 0x60a5fa,
+    transparent: true,
+    opacity: 0.4,
+    depthTest: false,
+  });
+  const cross = new THREE.LineSegments(crossGeo, crossMat);
+  cross.renderOrder = 10;
+  group.add(cross);
+
+  group.visible = false;
+  return group;
+}
+
 export class AvatarViewer {
   private readonly container: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
@@ -83,6 +117,7 @@ export class AvatarViewer {
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly gridHelper: THREE.GridHelper;
+  private readonly neckGuideGroup: THREE.Group;
 
   private readonly ambientLight: THREE.AmbientLight;
   private readonly hemiLight: THREE.HemisphereLight;
@@ -90,8 +125,17 @@ export class AvatarViewer {
   private readonly fillLight: THREE.DirectionalLight;
   private readonly rimLight: THREE.DirectionalLight;
 
+  private readonly raycaster = new THREE.Raycaster();
+  private readonly pointerNdc = new THREE.Vector2();
+
   private lightingPreset: LightingPreset = 'bright';
   private brightness = 1.0;
+  private backgroundMode: BackgroundMode = 'dark';
+  private neckGuideEnabled = true;
+
+  private pickMode = false;
+  private onMeshPick: ((meshName: string) => void) | null = null;
+  private pointerDownPos = { x: 0, y: 0 };
 
   private avatarRoot: THREE.Group | null = null;
   private defaultCameraPos = new THREE.Vector3(0, 3.6, 8.5);
@@ -157,9 +201,14 @@ export class AvatarViewer {
     this.gridHelper.position.y = 0;
     this.scene.add(this.gridHelper);
 
+    this.neckGuideGroup = createNeckGuide();
+    this.scene.add(this.neckGuideGroup);
+
     this.setBackground('dark');
 
     window.addEventListener('resize', this.handleResize);
+    this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.animate();
   }
 
@@ -176,14 +225,39 @@ export class AvatarViewer {
     this.rimLight.intensity = cfg.rim * b;
   }
 
+  private syncNeckGuideVisibility(): void {
+    this.neckGuideGroup.visible =
+      this.neckGuideEnabled &&
+      this.backgroundMode === 'dark' &&
+      this.avatarRoot !== null;
+  }
+
   public setLightingPreset(preset: LightingPreset): void {
     this.lightingPreset = preset;
     this.applyLighting();
   }
 
   public setBrightness(value: number): void {
-    this.brightness = Math.min(1.6, Math.max(0.5, value));
+    this.brightness = Math.min(2.0, Math.max(0.5, value));
     this.applyLighting();
+  }
+
+  public setNeckGuideEnabled(enabled: boolean): void {
+    this.neckGuideEnabled = enabled;
+    this.syncNeckGuideVisibility();
+  }
+
+  public updateNeckGuide(pivot: THREE.Vector3, radius: number): void {
+    const r = Math.max(radius, 0.5);
+    this.neckGuideGroup.position.copy(pivot);
+    this.neckGuideGroup.scale.set(r, 1, r);
+    this.syncNeckGuideVisibility();
+  }
+
+  public setPickMode(enabled: boolean, onPick?: (meshName: string) => void): void {
+    this.pickMode = enabled;
+    this.onMeshPick = enabled && onPick ? onPick : null;
+    this.renderer.domElement.style.cursor = enabled ? 'crosshair' : '';
   }
 
   public setAvatar(root: THREE.Group): void {
@@ -198,6 +272,7 @@ export class AvatarViewer {
 
     this.computeFraming(root);
     this.resetCamera();
+    this.syncNeckGuideVisibility();
   }
 
   private computeFraming(root: THREE.Group): void {
@@ -226,6 +301,7 @@ export class AvatarViewer {
   }
 
   public setBackground(mode: BackgroundMode): void {
+    this.backgroundMode = mode;
     if (mode === 'transparent') {
       this.renderer.setClearColor(0x000000, 0);
       this.container.dataset.bg = 'transparent';
@@ -235,7 +311,42 @@ export class AvatarViewer {
       this.container.dataset.bg = mode;
       this.gridHelper.visible = mode === 'dark';
     }
+    this.syncNeckGuideVisibility();
   }
+
+  private handlePointerDown = (event: PointerEvent): void => {
+    if (event.button !== 0) return;
+    this.pointerDownPos = { x: event.clientX, y: event.clientY };
+  };
+
+  private handlePointerUp = (event: PointerEvent): void => {
+    if (!this.pickMode || !this.avatarRoot || !this.onMeshPick) return;
+    if (event.button !== 0) return;
+
+    const dx = event.clientX - this.pointerDownPos.x;
+    const dy = event.clientY - this.pointerDownPos.y;
+    if (Math.hypot(dx, dy) >= 5) return;
+
+    const rect = this.renderer.domElement.getBoundingClientRect();
+    this.pointerNdc.x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
+
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.avatarRoot, true);
+
+    for (const hit of hits) {
+      if (hit.object instanceof THREE.Mesh) {
+        const name =
+          typeof hit.object.userData.partName === 'string'
+            ? hit.object.userData.partName
+            : hit.object.name;
+        if (name) {
+          this.onMeshPick(name);
+          return;
+        }
+      }
+    }
+  };
 
   private handleResize = (): void => {
     const width = this.container.clientWidth || window.innerWidth;
@@ -256,6 +367,8 @@ export class AvatarViewer {
     this.disposed = true;
     window.cancelAnimationFrame(this.animationFrameId);
     window.removeEventListener('resize', this.handleResize);
+    this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);
