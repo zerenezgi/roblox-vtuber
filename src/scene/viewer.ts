@@ -187,6 +187,11 @@ export class AvatarViewer {
   private avatarRoot: THREE.Group | null = null;
   private onFrameCallback: ((dt: number) => void) | null = null;
   private lastFrameTimeMs = performance.now();
+  private lastRafTimeMs = performance.now();
+  private bgTexture: THREE.Texture | null = null;
+  private bgIsAnimatedGif = false;
+  private bgWorker: Worker | null = null;
+  private bgWorkerUrl: string | null = null;
   private defaultCameraPos = new THREE.Vector3(0, 3.9, 5.2);
   private defaultTarget = new THREE.Vector3(0, 3.8, 0);
   private animationFrameId = 0;
@@ -276,7 +281,37 @@ export class AvatarViewer {
     this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
+    this.initBackgroundWorker();
     this.animate();
+  }
+
+  private initBackgroundWorker(): void {
+    if (typeof Worker === 'undefined' || typeof Blob === 'undefined') return;
+    try {
+      const code = `
+        let timer = setInterval(() => postMessage(0), 33);
+        onmessage = (e) => {
+          if (e.data === 'stop' && timer) {
+            clearInterval(timer);
+            timer = null;
+          }
+        };
+      `;
+      const blob = new Blob([code], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      const worker = new Worker(url);
+      worker.onmessage = () => {
+        if (this.disposed) return;
+        // Only drive ticks when tab is hidden or rAF is throttled behind a game
+        if (document.hidden || performance.now() - this.lastRafTimeMs >= 65) {
+          this.stepFrame();
+        }
+      };
+      this.bgWorker = worker;
+      this.bgWorkerUrl = url;
+    } catch {
+      // Ignore if environment blocks inline workers
+    }
   }
 
   private applyLighting(): void {
@@ -513,12 +548,14 @@ export class AvatarViewer {
     const prevClearColor = new THREE.Color();
     this.renderer.getClearColor(prevClearColor);
     const prevClearAlpha = this.renderer.getClearAlpha();
+    const prevSceneBg = this.scene.background;
     const prevPaperGrid = this.paperGridHelper.visible;
     const prevDarkGrid = this.darkGridHelper.visible;
     const prevNeckGuide = this.neckGuideGroup.visible;
 
     let dataUrl: string | null = null;
     try {
+      this.scene.background = null;
       this.paperGridHelper.visible = false;
       this.darkGridHelper.visible = false;
       this.neckGuideGroup.visible = false;
@@ -531,6 +568,7 @@ export class AvatarViewer {
     } catch {
       dataUrl = null;
     } finally {
+      this.scene.background = prevSceneBg;
       this.paperGridHelper.visible = prevPaperGrid;
       this.darkGridHelper.visible = prevDarkGrid;
       this.neckGuideGroup.visible = prevNeckGuide;
@@ -543,26 +581,96 @@ export class AvatarViewer {
     return dataUrl;
   }
 
-  public setBackgroundImage(url: string | null): void {
-    if (url) {
-      this.bgImageEl.src = url;
-      this.bgImageEl.hidden = this.backgroundMode !== 'image';
+  private updateBgTextureCover(): void {
+    if (
+      !this.bgTexture ||
+      this.bgImageEl.naturalWidth <= 0 ||
+      this.bgImageEl.naturalHeight <= 0
+    ) {
+      return;
+    }
+    const width = Math.max(1, this.container.clientWidth || window.innerWidth);
+    const height = Math.max(1, this.container.clientHeight || window.innerHeight);
+    const vpAspect = width / height;
+    const imgAspect = this.bgImageEl.naturalWidth / this.bgImageEl.naturalHeight;
+
+    let repeatX = 1;
+    let repeatY = 1;
+    let offsetX = 0;
+    let offsetY = 0;
+
+    if (vpAspect > imgAspect) {
+      repeatY = imgAspect / vpAspect;
+      offsetY = (1 - repeatY) * 0.5;
     } else {
+      repeatX = vpAspect / imgAspect;
+      offsetX = (1 - repeatX) * 0.5;
+    }
+
+    this.bgTexture.matrixAutoUpdate = false;
+    this.bgTexture.repeat.set(repeatX, repeatY);
+    this.bgTexture.offset.set(offsetX, offsetY);
+    this.bgTexture.updateMatrix();
+  }
+
+  public setBackgroundImage(url: string | null, isGif = false): void {
+    if (this.bgTexture) {
+      if (this.scene.background === this.bgTexture) {
+        this.scene.background = null;
+      }
+      this.bgTexture.dispose();
+      this.bgTexture = null;
+    }
+
+    this.bgIsAnimatedGif = isGif || Boolean(url && /^data:image\/gif/i.test(url));
+
+    if (url) {
+      this.bgImageEl.onload = () => {
+        if (this.disposed || !this.bgImageEl.getAttribute('src')) return;
+        const tex = new THREE.Texture(this.bgImageEl);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.minFilter = THREE.LinearFilter;
+        tex.magFilter = THREE.LinearFilter;
+        tex.generateMipmaps = false;
+        tex.needsUpdate = true;
+        this.bgTexture = tex;
+        this.updateBgTextureCover();
+        if (this.backgroundMode === 'image') {
+          this.scene.background = tex;
+          this.bgImageEl.hidden = true;
+        }
+      };
+      this.bgImageEl.src = url;
+      this.bgImageEl.hidden = this.backgroundMode !== 'image' || this.bgTexture !== null;
+    } else {
+      this.bgImageEl.onload = null;
       this.bgImageEl.removeAttribute('src');
       this.bgImageEl.hidden = true;
+      if (this.backgroundMode === 'image') {
+        this.scene.background = null;
+      }
     }
   }
 
   public setBackground(mode: BackgroundMode): void {
     this.backgroundMode = mode;
-    this.scene.background = null;
-    if (mode === 'transparent' || mode === 'image') {
+    if (mode === 'image') {
+      this.scene.background = this.bgTexture;
       this.renderer.setClearColor(0x000000, 0);
-      this.container.dataset.bg = mode;
+      this.container.dataset.bg = 'image';
       this.paperGridHelper.visible = false;
       this.darkGridHelper.visible = false;
-      this.bgImageEl.hidden = mode !== 'image' || !this.bgImageEl.getAttribute('src');
+      this.bgImageEl.hidden =
+        this.bgTexture !== null || !this.bgImageEl.getAttribute('src');
+    } else if (mode === 'transparent') {
+      this.scene.background = null;
+      this.renderer.setClearColor(0x000000, 0);
+      this.container.dataset.bg = 'transparent';
+      this.paperGridHelper.visible = false;
+      this.darkGridHelper.visible = false;
+      this.bgImageEl.hidden = true;
     } else {
+      this.scene.background = null;
       this.renderer.setClearColor(BG_HEX[mode], 1);
       this.container.dataset.bg = mode;
       this.paperGridHelper.visible = mode === 'paper';
@@ -701,22 +809,49 @@ export class AvatarViewer {
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
+    this.updateBgTextureCover();
   };
+
+  private stepFrame(): void {
+    const now = performance.now();
+    const dt = Math.min(Math.max((now - this.lastFrameTimeMs) / 1000, 0.001), 0.1);
+    this.lastFrameTimeMs = now;
+    if (this.backgroundMode === 'image' && this.bgIsAnimatedGif && this.bgTexture) {
+      this.bgTexture.needsUpdate = true;
+    }
+    this.onFrameCallback?.(dt);
+    this.controls.update();
+    this.renderer.render(this.scene, this.camera);
+  }
 
   private animate = (): void => {
     if (this.disposed) return;
     this.animationFrameId = window.requestAnimationFrame(this.animate);
-    const now = performance.now();
-    const dt = Math.min((now - this.lastFrameTimeMs) / 1000, 0.1);
-    this.lastFrameTimeMs = now;
-    this.onFrameCallback?.(dt);
-    this.controls.update();
-    this.renderer.render(this.scene, this.camera);
+    this.lastRafTimeMs = performance.now();
+    this.stepFrame();
   };
 
   public dispose(): void {
     this.disposed = true;
     window.cancelAnimationFrame(this.animationFrameId);
+    if (this.bgWorker) {
+      try {
+        this.bgWorker.postMessage('stop');
+        this.bgWorker.terminate();
+      } catch {
+        // Ignore worker teardown errors
+      }
+      this.bgWorker = null;
+    }
+    if (this.bgWorkerUrl) {
+      URL.revokeObjectURL(this.bgWorkerUrl);
+      this.bgWorkerUrl = null;
+    }
+    if (this.bgTexture) {
+      this.bgTexture.dispose();
+      this.bgTexture = null;
+    }
+    this.bgImageEl.onload = null;
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
     this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);

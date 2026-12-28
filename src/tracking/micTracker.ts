@@ -33,6 +33,10 @@ export class MicTracker {
     return this.active;
   }
 
+  public getStream(): MediaStream | null {
+    return this.active ? this.stream : null;
+  }
+
   public getSelectedDeviceId(): string {
     return this.selectedDeviceId;
   }

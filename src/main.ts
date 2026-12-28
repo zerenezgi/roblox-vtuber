@@ -13,6 +13,7 @@ import {
   type CameraPreset,
   type LightingPreset,
 } from './scene/viewer';
+import { CanvasVideoRecorder } from './recording/videoRecorder';
 import {
   getOrCreateObsRoomId,
   loadAppSettings,
@@ -103,7 +104,19 @@ function runOverlayMode(): void {
 
   const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
   const viewer = new AvatarViewer(viewport);
-  viewer.setBackground('transparent');
+  const bgParam = (urlParams.get('bg') ?? '').trim().toLowerCase();
+  const overlayBg: BackgroundMode =
+    bgParam === 'dark' ||
+    bgParam === 'green' ||
+    bgParam === 'magenta' ||
+    bgParam === 'paper'
+      ? bgParam
+      : 'transparent';
+  if (overlayBg !== 'transparent') {
+    document.documentElement.classList.remove('overlay-mode');
+    document.body.classList.remove('overlay-mode');
+  }
+  viewer.setBackground(overlayBg);
   viewer.setNeckGuideEnabled(false);
   viewer.setInteractive(false);
 
@@ -310,6 +323,13 @@ function runControlMode(): void {
     <span>Show UI</span>
     <span class="kbd">H</span>
   </button>
+
+  <div id="floating-rec-pill" class="floating-rec-pill" hidden>
+    <span class="rec-live-dot" aria-hidden="true"></span>
+    <span class="rec-live-tag">REC</span>
+    <span id="floating-rec-time" class="mono">00:00</span>
+    <button id="floating-rec-stop-btn" class="floating-rec-stop" type="button">Stop</button>
+  </div>
 
   <div id="top-left-bar" class="top-left-bar">
     <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
@@ -811,6 +831,20 @@ function runControlMode(): void {
 
         <section class="section-block">
           <div class="section-head">
+            <span class="label">Record Video</span>
+            <span id="rec-status-pill" class="summary-pill rec-pill mono" hidden>● 00:00</span>
+          </div>
+          <button id="record-video-btn" class="btn btn-primary rec-btn" type="button">
+            <span class="rec-dot-icon" aria-hidden="true"></span>
+            <span id="record-video-label">Start Recording</span>
+          </button>
+          <p class="subtle-note">
+            Use Green or Magenta background to easily remove it with Chroma Key in CapCut or Premiere.
+          </p>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
             <span class="label">OBS Overlay</span>
             <span id="obs-status-pill" class="summary-pill obs-pill">Waiting for OBS</span>
           </div>
@@ -819,6 +853,9 @@ function runControlMode(): void {
           </button>
           <p class="subtle-note">
             Add as an OBS Browser Source (100% transparent, keep this tab open for live motion) — or pick Green/Magenta above for Window Capture + Chroma Key.
+          </p>
+          <p class="subtle-note">
+            Tip: While gaming, keep this browser window open behind your game (don't minimize it) for smooth OBS tracking.
           </p>
         </section>
       </div>
@@ -936,6 +973,12 @@ function runControlMode(): void {
   );
   const obsStatusPill = document.querySelector<HTMLSpanElement>('#obs-status-pill')!;
   const copyObsUrlBtn = document.querySelector<HTMLButtonElement>('#copy-obs-url-btn')!;
+  const recStatusPill = document.querySelector<HTMLSpanElement>('#rec-status-pill')!;
+  const recordVideoBtn = document.querySelector<HTMLButtonElement>('#record-video-btn')!;
+  const recordVideoLabel = document.querySelector<HTMLSpanElement>('#record-video-label')!;
+  const floatingRecPill = document.querySelector<HTMLDivElement>('#floating-rec-pill')!;
+  const floatingRecTime = document.querySelector<HTMLSpanElement>('#floating-rec-time')!;
+  const floatingRecStopBtn = document.querySelector<HTMLButtonElement>('#floating-rec-stop-btn')!;
 
   const allSliders = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[type="range"].slider')
@@ -945,6 +988,7 @@ function runControlMode(): void {
   const viewer = new AvatarViewer(viewport);
   const faceTracker = new FaceTracker();
   const micTracker = new MicTracker();
+  const videoRecorder = new CanvasVideoRecorder();
 
   let uiHidden = false;
   let activeTourIndex: number | null = null;
@@ -1249,6 +1293,10 @@ function runControlMode(): void {
     webcamPreview.hidden = !isPreviewVisibleNow();
   }
 
+  function syncFloatingRecPill(): void {
+    floatingRecPill.hidden = !(videoRecorder.isRecording() && uiHidden);
+  }
+
   function setUiVisible(visible: boolean): void {
     uiHidden = !visible;
     uiShell.hidden = uiHidden;
@@ -1263,6 +1311,7 @@ function runControlMode(): void {
       tourCard.hidden = false;
     }
     syncPreviewVisibility();
+    syncFloatingRecPill();
   }
 
   function syncBgClearButton(): void {
@@ -1284,7 +1333,11 @@ function runControlMode(): void {
     }
   }
 
-  function applyCustomBackgroundImage(url: string, isObjectUrl: boolean): void {
+  function applyCustomBackgroundImage(
+    url: string,
+    isObjectUrl: boolean,
+    isGif = false
+  ): void {
     if (bgImageObjectUrl) {
       URL.revokeObjectURL(bgImageObjectUrl);
       bgImageObjectUrl = null;
@@ -1293,7 +1346,7 @@ function runControlMode(): void {
       bgImageObjectUrl = url;
     }
     bgImageUrl = url;
-    viewer.setBackgroundImage(url);
+    viewer.setBackgroundImage(url, isGif);
     setBackgroundMode('image', true);
   }
 
@@ -2452,13 +2505,14 @@ function runControlMode(): void {
   bgImageInput.addEventListener('change', () => {
     const file = bgImageInput.files?.[0];
     if (!file) return;
+    const isGif = file.type === 'image/gif' || /\.gif$/i.test(file.name);
 
     if (file.size <= MAX_PERSISTED_BG_BYTES) {
       const reader = new FileReader();
       reader.onload = () => {
         if (typeof reader.result === 'string') {
           saveBackgroundImage(reader.result);
-          applyCustomBackgroundImage(reader.result, false);
+          applyCustomBackgroundImage(reader.result, false, isGif);
         }
       };
       reader.readAsDataURL(file);
@@ -2466,13 +2520,61 @@ function runControlMode(): void {
       // Large GIF/image: render directly via object URL for smooth playback
       saveBackgroundImage(null);
       const objUrl = URL.createObjectURL(file);
-      applyCustomBackgroundImage(objUrl, true);
+      applyCustomBackgroundImage(objUrl, true, isGif);
     }
     bgImageInput.value = '';
   });
 
   bgImageClearBtn.addEventListener('click', () => {
     clearCustomBackgroundImage();
+  });
+
+  const resetRecordingUI = (): void => {
+    recordVideoBtn.classList.remove('is-recording');
+    recordVideoLabel.textContent = 'Start Recording';
+    recStatusPill.hidden = true;
+    recStatusPill.textContent = '● 00:00';
+    floatingRecTime.textContent = '00:00';
+    floatingRecPill.hidden = true;
+  };
+
+  recordVideoBtn.addEventListener('click', () => {
+    if (videoRecorder.isRecording()) {
+      videoRecorder.stop();
+      return;
+    }
+
+    try {
+      videoRecorder.start({
+        canvas: viewer.getRenderer().domElement,
+        micStream: micTracker.getStream(),
+        fps: 30,
+        preferAlpha: currentBgMode === 'transparent',
+        onTick: (formatted) => {
+          recStatusPill.textContent = `● ${formatted}`;
+          floatingRecTime.textContent = formatted;
+        },
+        onStop: () => {
+          resetRecordingUI();
+          setStatus('Recording saved.', 'ok');
+        },
+      });
+      recordVideoBtn.classList.add('is-recording');
+      recordVideoLabel.textContent = 'Stop & Download';
+      recStatusPill.hidden = false;
+      syncFloatingRecPill();
+    } catch (err) {
+      resetRecordingUI();
+      const message =
+        err instanceof Error ? err.message : 'Failed to start video recording.';
+      setStatus(message, 'error');
+    }
+  });
+
+  floatingRecStopBtn.addEventListener('click', () => {
+    if (videoRecorder.isRecording()) {
+      videoRecorder.stop();
+    }
   });
 
   copyObsUrlBtn.addEventListener('click', () => {
@@ -2583,6 +2685,7 @@ function runControlMode(): void {
       bgImageObjectUrl = null;
     }
     cancelPinFace();
+    videoRecorder.dispose();
     controlSync.dispose();
     activeFaceRig?.dispose();
     faceTracker.stop();
