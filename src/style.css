@@ -1,37 +1,69 @@
 @font-face {
-  font-family: 'Boblox Classic';
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-Regular-400.otf') format('opentype');
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-Medium-500.otf') format('opentype');
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-SemiBold-600.otf') format('opentype');
+  font-weight: 600;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Builder Sans';
+  src: url('/fonts/BuilderSans-Bold-700.otf') format('opentype');
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: 'Roblox Display';
   src: url('/fonts/BobloxClassic-nRjl4.ttf') format('truetype');
-  font-weight: 100 900;
+  font-weight: 400 800;
   font-style: normal;
   font-display: swap;
 }
 
 :root {
   color-scheme: light;
-  --bg: #e8e4dc;
+  --bg: #f2f4f5;
   --bg-dark: #232120;
-  --cream: #fff6d6;
-  --cream-soft: #fffdf5;
-  --cream-pill: #f5ead2;
-  --cream-beige: #efe4c6;
-  --cream-hover: #f9ecc4;
-  --yellow: #f6b300;
-  --yellow-hover: #e8a800;
-  --ink: #2c2620;
-  --muted: #7c6e5a;
-  --accent: #ea580c;
-  --accent-hover: #d94d07;
-  --ok: #15803d;
-  --ok-bg: #dcfce7;
-  --error: #b91c1c;
-  --error-bg: #fee2e2;
-  --shadow-soft: 0 4px 20px rgba(35, 33, 32, 0.06),
-    0 1px 3px rgba(35, 33, 32, 0.04);
-  --shadow-float: 0 8px 26px rgba(35, 33, 32, 0.09),
-    0 2px 6px rgba(35, 33, 32, 0.05);
-  --radius-win: 16px;
-  --radius-md: 11px;
-  --radius-sm: 8px;
+  --panel: #ffffff;
+  --surface: #f2f4f5;
+  --surface-hover: #e8e9ec;
+  --border: #e3e5e8;
+  --border-strong: #d1d5db;
+  --text: #111216;
+  --text-body: #191b1d;
+  --icon-muted: #393b3d;
+  --muted: #606162;
+  --accent: #0066ff;
+  --accent-hover: #0052cc;
+  --cta: #191b1d;
+  --cta-hover: #2d3035;
+  --ok: #008a4b;
+  --ok-bg: #e6f6ee;
+  --error: #d92d20;
+  --error-bg: #fef3f2;
+  --shadow-panel: 0 4px 16px rgba(0, 0, 0, 0.06);
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.08);
+  --radius-panel: 14px;
+  --radius-md: 8px;
+  --radius-sm: 6px;
 }
 
 * {
@@ -46,10 +78,9 @@ body,
   height: 100%;
   overflow: hidden;
   background: var(--bg);
-  color: var(--ink);
-  font-family: 'Boblox Classic', 'Inter', -apple-system, BlinkMacSystemFont,
-    'Segoe UI', Roboto, sans-serif;
-  letter-spacing: 0.04em;
+  color: var(--text);
+  font-family: 'Builder Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI',
+    Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
 }
 
@@ -58,7 +89,6 @@ input,
 select,
 textarea {
   font-family: inherit;
-  letter-spacing: inherit;
 }
 
 /* Viewport & Backgrounds */
@@ -71,7 +101,7 @@ textarea {
 }
 
 .viewport[data-bg='paper'] {
-  background: #e8e4dc;
+  background: #f2f4f5;
 }
 
 .viewport[data-bg='dark'] {
@@ -130,92 +160,94 @@ body.overlay-mode .viewport-bg-img {
   display: none !important;
 }
 
-/* Soft Warm Borderless Right-Side Folder Window */
+/* Official Roblox Light Mode Right-Side Panel */
 .folder-window {
   position: fixed;
-  top: 24px;
-  right: 24px;
+  top: 20px;
+  right: 20px;
   z-index: 30;
   width: 344px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - 40px);
   display: flex;
   flex-direction: column;
-  background: var(--cream);
-  border: none;
-  border-radius: var(--radius-win);
-  box-shadow: var(--shadow-soft);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-panel);
   overflow: hidden;
 }
 
-/* Top Golden-Yellow Folder Tab Bar */
+/* Top Navigation Tab Strip (Official Roblox Light Mode pill states) */
 .folder-tabs {
   flex-shrink: 0;
-  background: var(--yellow);
-  padding: 9px 10px 0 10px;
+  background: var(--panel);
+  border-bottom: 1px solid var(--border);
+  padding: 8px;
   display: grid;
   grid-template-columns: repeat(5, 1fr);
-  gap: 5px;
-  align-items: end;
+  gap: 4px;
 }
 
 .folder-tab-btn {
   position: relative;
-  height: 41px;
-  padding: 0;
+  height: 48px;
+  padding: 4px 2px;
   border: none;
-  border-radius: 12px 12px 0 0;
+  border-radius: 8px;
   background: transparent;
-  color: #ffffff;
+  color: var(--icon-muted);
   cursor: pointer;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  gap: 3px;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .folder-tab-btn svg {
-  width: 21px;
-  height: 21px;
+  width: 19px;
+  height: 19px;
   display: block;
 }
 
-.folder-tab-btn:hover:not(.active) {
-  background: rgba(255, 255, 255, 0.18);
+.tab-btn-label {
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
 }
 
-/* Active Folder Tab seamlessly merges into the warm cream body */
+.folder-tab-btn:hover:not(.active) {
+  background: var(--surface);
+  color: var(--text);
+}
+
+/* Selected Tab: soft light-gray pill with crisp dark icon & label */
 .folder-tab-btn.active {
-  height: 44px;
-  background: var(--cream);
-  color: var(--accent);
+  background: var(--surface-hover);
+  color: var(--text);
+}
+
+.folder-tab-btn.active .tab-btn-label {
+  font-weight: 700;
 }
 
 .folder-tab-btn.tour-highlight {
-  background: rgba(255, 246, 214, 0.92);
+  background: rgba(0, 102, 255, 0.1);
   color: var(--accent);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
 }
 
-.folder-tab-btn.tour-highlight::after {
-  content: '';
-  position: absolute;
-  top: 5px;
-  right: 6px;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--accent);
-}
-
-/* Scrollable Cream Folder Body */
+/* Scrollable White Panel Body */
 .folder-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
   padding: 16px;
-  background: var(--cream);
+  background: var(--panel);
   scrollbar-width: thin;
-  scrollbar-color: #e4d4a6 var(--cream);
+  scrollbar-color: #d1d5db transparent;
 }
 
 .folder-body::-webkit-scrollbar {
@@ -223,11 +255,11 @@ body.overlay-mode .viewport-bg-img {
 }
 
 .folder-body::-webkit-scrollbar-track {
-  background: var(--cream);
+  background: transparent;
 }
 
 .folder-body::-webkit-scrollbar-thumb {
-  background: #e2d2a3;
+  background: #d1d5db;
   border-radius: 999px;
 }
 
@@ -243,15 +275,16 @@ body.overlay-mode .viewport-bg-img {
   justify-content: space-between;
   gap: 8px;
   padding-bottom: 10px;
-  border-bottom: 1px solid rgba(124, 110, 90, 0.14);
+  border-bottom: 1px solid var(--border);
 }
 
 .pane-title {
   margin: 0;
-  font-size: 16px;
-  font-weight: 600;
-  letter-spacing: 0.03em;
-  color: var(--ink);
+  font-family: 'Roblox Display', 'Builder Sans', sans-serif;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
 }
 
 .section-block {
@@ -259,7 +292,7 @@ body.overlay-mode .viewport-bg-img {
   flex-direction: column;
   gap: 9px;
   padding-top: 12px;
-  border-top: 1px solid rgba(124, 110, 90, 0.14);
+  border-top: 1px solid var(--border);
 }
 
 .section-block.first {
@@ -276,41 +309,41 @@ body.overlay-mode .viewport-bg-img {
 
 .label {
   font-size: 11px;
-  font-weight: 600;
+  font-weight: 700;
   color: var(--muted);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
 }
 
-/* Soft Inset Input & Select */
+/* Inputs & Selects */
 .input-row {
   display: flex;
-  gap: 7px;
+  gap: 6px;
 }
 
 .input {
   flex: 1;
   min-width: 0;
   height: 36px;
-  background: #ffffff;
-  border: 1px solid #efe4c6;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: inset 0 1px 2px rgba(35, 33, 32, 0.04);
-  color: var(--ink);
+  color: var(--text);
   font-size: 13px;
   font-weight: 500;
   padding: 0 11px;
   outline: none;
-  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .input::placeholder {
-  color: #a99b86;
+  color: #8c8f96;
 }
 
 .input:focus {
+  background: var(--panel);
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(234, 88, 12, 0.12);
+  box-shadow: 0 0 0 3px rgba(0, 102, 255, 0.12);
 }
 
 .select {
@@ -318,15 +351,14 @@ body.overlay-mode .viewport-bg-img {
   min-width: 0;
   height: 34px;
   padding: 0 28px 0 11px;
-  background-color: #ffffff;
-  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.8 4.5L6 7.7L9.2 4.5' stroke='%237C6E5A' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-color: var(--surface);
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M2.8 4.5L6 7.7L9.2 4.5' stroke='%23606162' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 10px center;
-  border: 1px solid #efe4c6;
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
-  box-shadow: inset 0 1px 2px rgba(35, 33, 32, 0.03);
-  color: var(--ink);
-  font-size: 12px;
+  color: var(--text);
+  font-size: 12.5px;
   font-weight: 500;
   outline: none;
   cursor: pointer;
@@ -335,14 +367,15 @@ body.overlay-mode .viewport-bg-img {
   text-overflow: ellipsis;
   overflow: hidden;
   white-space: nowrap;
-  transition: border-color 0.14s ease, background-color 0.14s ease;
+  transition: border-color 0.12s ease, background-color 0.12s ease;
 }
 
 .select:hover:not(:disabled) {
-  background-color: var(--cream-soft);
+  background-color: var(--surface-hover);
 }
 
 .select:focus {
+  background-color: var(--panel);
   border-color: var(--accent);
 }
 
@@ -353,113 +386,111 @@ body.overlay-mode .viewport-bg-img {
 
 .select option {
   background: #ffffff;
-  color: var(--ink);
+  color: var(--text);
 }
 
-/* Soft Borderless Warm Buttons */
+/* Roblox Light Mode Buttons */
 .btn {
   height: 36px;
   padding: 0 14px;
   border-radius: var(--radius-md);
-  font-size: 12.5px;
-  font-weight: 500;
+  font-size: 13px;
+  font-weight: 600;
   cursor: pointer;
-  border: none;
-  box-shadow: 0 1px 3px rgba(35, 33, 32, 0.05);
-  transition: background-color 0.14s ease, color 0.14s ease,
-    transform 0.08s ease;
+  border: 1px solid transparent;
+  transition: background-color 0.12s ease, border-color 0.12s ease,
+    color 0.12s ease;
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
 }
 
-.btn:active:not(:disabled) {
-  transform: scale(0.98);
-}
-
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
-  box-shadow: none;
 }
 
 .btn-primary {
-  background: var(--accent);
+  background: var(--cta);
   color: #ffffff;
 }
 
 .btn-primary:hover:not(:disabled) {
-  background: var(--accent-hover);
+  background: var(--cta-hover);
 }
 
 .btn-secondary {
   width: 100%;
-  background: var(--cream-pill);
-  color: var(--ink);
-  box-shadow: none;
+  background: var(--surface);
+  color: var(--text-body);
+  border-color: var(--border);
 }
 
 .btn-secondary:hover:not(:disabled) {
-  background: var(--cream-beige);
+  background: var(--surface-hover);
 }
 
 .btn-compact {
   height: 33px;
   padding: 0 11px;
-  font-size: 12px;
+  font-size: 12.5px;
 }
 
 .btn-active {
   background: var(--accent);
+  border-color: var(--accent);
   color: #ffffff;
 }
 
 .btn-active:hover:not(:disabled) {
   background: var(--accent-hover);
+  border-color: var(--accent-hover);
 }
 
 .btn-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 7px;
+  gap: 6px;
 }
 
 .mini-btn {
-  height: 27px;
-  padding: 0 11px;
-  border-radius: 999px;
-  border: none;
-  background: var(--cream-pill);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 500;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--icon-muted);
+  font-size: 11.5px;
+  font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .mini-btn:hover:not(:disabled) {
-  background: var(--cream-beige);
-  color: var(--ink);
+  background: var(--surface-hover);
+  color: var(--text);
 }
 
 .mini-btn.active {
-  background: var(--accent);
+  background: var(--cta);
+  border-color: var(--cta);
   color: #ffffff;
 }
 
 .mini-btn-tall {
-  height: 31px;
+  height: 32px;
   border-radius: var(--radius-md);
   font-size: 12px;
 }
 
-/* Soft Borderless Segmented Controls */
+/* Segmented Controls */
 .segmented {
   display: grid;
   gap: 3px;
-  background: var(--cream-beige);
-  border: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
   border-radius: var(--radius-md);
   padding: 3px;
 }
@@ -477,10 +508,10 @@ body.overlay-mode .viewport-bg-img {
 }
 
 .segmented-mini {
-  width: 96px;
-  padding: 3px;
+  width: 92px;
+  padding: 2px;
   gap: 2px;
-  border-radius: 999px;
+  border-radius: 7px;
 }
 
 .seg-btn {
@@ -488,32 +519,31 @@ body.overlay-mode .viewport-bg-img {
   padding: 0 6px;
   background: transparent;
   border: none;
-  border-radius: 8px;
+  border-radius: 6px;
   color: var(--muted);
-  font-size: 11.5px;
-  font-weight: 500;
+  font-size: 12px;
+  font-weight: 600;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease;
 }
 
 .seg-btn:hover:not(.active) {
-  color: var(--ink);
-  background: rgba(255, 255, 255, 0.45);
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.7);
 }
 
 .seg-btn.active {
-  background: var(--accent);
+  background: var(--cta);
   color: #ffffff;
-  box-shadow: 0 1px 3px rgba(35, 33, 32, 0.08);
 }
 
 .seg-btn-mini {
   height: 22px;
-  border-radius: 999px;
+  border-radius: 5px;
   font-size: 11px;
 }
 
-/* Background Grid (Paper / Dark / Green + Magenta / Image + Clear) */
+/* Background Grid (Light / Dark / Green + Magenta / Image + Clear) */
 .bg-control-grid {
   display: flex;
   flex-direction: column;
@@ -535,8 +565,8 @@ body.overlay-mode .viewport-bg-img {
   height: 34px;
   flex-shrink: 0;
   border-radius: var(--radius-md);
-  border: none;
-  background: var(--cream-pill);
+  border: 1px solid var(--border);
+  background: var(--surface);
   color: var(--muted);
   font-size: 16px;
   line-height: 1;
@@ -544,15 +574,17 @@ body.overlay-mode .viewport-bg-img {
   display: flex;
   align-items: center;
   justify-content: center;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, color 0.12s ease,
+    border-color 0.12s ease;
 }
 
 .bg-clear-btn:hover {
   background: var(--error-bg);
+  border-color: rgba(217, 45, 32, 0.3);
   color: var(--error);
 }
 
-/* Soft Borderless Recent Chips */
+/* Recent User Chips */
 .recent-chips {
   display: flex;
   flex-wrap: wrap;
@@ -563,23 +595,24 @@ body.overlay-mode .viewport-bg-img {
   height: 25px;
   padding: 0 10px;
   border-radius: 999px;
-  border: none;
-  background: var(--cream-pill);
-  color: var(--muted);
-  font-size: 11px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text-body);
+  font-size: 11.5px;
   font-weight: 500;
   cursor: pointer;
-  transition: background-color 0.14s ease, color 0.14s ease;
+  transition: background-color 0.12s ease, border-color 0.12s ease,
+    color 0.12s ease;
 }
 
 .recent-chip:hover {
-  background: var(--cream-beige);
-  color: var(--ink);
+  background: var(--surface-hover);
 }
 
 .recent-chip.active {
-  background: #fbe39c;
-  color: var(--ink);
+  background: var(--cta);
+  border-color: var(--cta);
+  color: #ffffff;
 }
 
 /* Status & Avatar Profile Card */
@@ -602,10 +635,9 @@ body.overlay-mode .viewport-bg-img {
 
 .avatar-card {
   padding: 11px 12px;
-  border-radius: 13px;
-  background: var(--cream-soft);
-  border: none;
-  box-shadow: 0 2px 10px rgba(35, 33, 32, 0.04);
+  border-radius: 10px;
+  background: #fafafa;
+  border: 1px solid var(--border);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -617,24 +649,24 @@ body.overlay-mode .viewport-bg-img {
   gap: 11px;
 }
 
+/* Circular Roblox Friends-style Avatar Headshot */
 .avatar-thumb-ring {
   position: relative;
-  width: 44px;
-  height: 44px;
+  width: 48px;
+  height: 48px;
   flex-shrink: 0;
   border-radius: 50%;
-  border: none;
-  background: var(--cream-beige);
+  background: #e3e5e8;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  color: var(--muted);
+  color: #8c8f96;
 }
 
 .avatar-thumb-ring svg {
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   display: block;
 }
 
@@ -652,20 +684,20 @@ body.overlay-mode .viewport-bg-img {
   flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .info-display {
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink);
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
 }
 
 .info-handle {
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 400;
   color: var(--muted);
   white-space: nowrap;
@@ -675,67 +707,65 @@ body.overlay-mode .viewport-bg-img {
 
 .pill {
   flex-shrink: 0;
-  font-size: 10.5px;
-  font-weight: 500;
-  padding: 3px 9px;
+  font-size: 11px;
+  font-weight: 600;
+  padding: 3px 8px;
   border-radius: 999px;
-  background: var(--cream-beige);
+  background: var(--surface);
   color: var(--muted);
-  border: none;
-  letter-spacing: 0.04em;
+  border: 1px solid var(--border);
 }
 
 .r15-tip {
   margin: 0;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 400;
   line-height: 1.4;
-  color: #7c6e5a;
-  padding-top: 6px;
-  border-top: 1px solid rgba(124, 110, 90, 0.12);
+  color: var(--muted);
+  padding-top: 7px;
+  border-top: 1px solid var(--border);
 }
 
 .summary-pill {
   font-size: 11px;
-  font-weight: 500;
-  padding: 3px 9px;
+  font-weight: 600;
+  padding: 3px 8px;
   border-radius: 999px;
-  background: var(--cream-beige);
+  background: var(--surface);
   color: var(--muted);
-  border: none;
+  border: 1px solid var(--border);
 }
 
 .obs-pill.connected,
 .live-pill.connected {
   background: var(--ok-bg);
+  border-color: rgba(0, 138, 75, 0.25);
   color: var(--ok);
 }
 
 .mono {
-  font-family: 'Boblox Classic', ui-monospace, SFMono-Regular, Menlo, Consolas,
-    monospace;
-  letter-spacing: 0.05em;
+  font-variant-numeric: tabular-nums;
 }
 
-/* Soft Borderless Sliders */
+/* Sliders */
 .slider-row {
   display: flex;
   flex-direction: column;
-  gap: 7px;
+  gap: 6px;
 }
 
 .slider-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .slider-label {
   color: var(--muted);
-  font-size: 12px;
+  font-size: 12.5px;
   font-weight: 500;
 }
 
@@ -743,14 +773,14 @@ input[type='range'].slider {
   -webkit-appearance: none;
   appearance: none;
   width: 100%;
-  height: 7px;
+  height: 6px;
   border-radius: 999px;
   background: linear-gradient(
     to right,
     var(--accent) 0%,
     var(--accent) var(--slider-pct, 0%),
-    #f5ead2 var(--slider-pct, 0%),
-    #f5ead2 100%
+    #e3e5e8 var(--slider-pct, 0%),
+    #e3e5e8 100%
   );
   border: none;
   outline: none;
@@ -764,8 +794,8 @@ input[type='range'].slider::-webkit-slider-thumb {
   height: 16px;
   border-radius: 50%;
   background: #ffffff;
-  border: none;
-  box-shadow: 0 1px 5px rgba(35, 33, 32, 0.22);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
   cursor: pointer;
   transition: transform 0.1s ease;
 }
@@ -779,8 +809,8 @@ input[type='range'].slider::-moz-range-thumb {
   height: 16px;
   border-radius: 50%;
   background: #ffffff;
-  border: none;
-  box-shadow: 0 1px 5px rgba(35, 33, 32, 0.22);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.16);
   cursor: pointer;
 }
 
@@ -801,15 +831,15 @@ input[type='range'].slider::-moz-range-thumb {
   flex: 1;
   height: 10px;
   border-radius: 999px;
-  background: var(--cream-pill);
-  border: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
   overflow: hidden;
 }
 
 .meter-fill {
   height: 100%;
   width: 0%;
-  background: #cbbba0;
+  background: #9ca3af;
   transition: width 0.04s linear;
 }
 
@@ -822,15 +852,15 @@ input[type='range'].slider::-moz-range-thumb {
   top: 0;
   bottom: 0;
   width: 2px;
-  background: rgba(124, 110, 90, 0.7);
+  background: var(--text);
   pointer-events: none;
 }
 
-/* Soft Collapsible Face Settings */
+/* Collapsible Face Settings */
 .collapsible {
-  border: none;
-  border-radius: 13px;
-  background: var(--cream-pill);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
   overflow: hidden;
 }
 
@@ -839,13 +869,13 @@ input[type='range'].slider::-moz-range-thumb {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 9px 12px;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink);
+  padding: 9px 11px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text);
   cursor: pointer;
   user-select: none;
-  transition: background-color 0.14s ease;
+  transition: background-color 0.12s ease;
 }
 
 .collapsible-summary::-webkit-details-marker {
@@ -853,13 +883,13 @@ input[type='range'].slider::-moz-range-thumb {
 }
 
 .collapsible-summary:hover {
-  background: var(--cream-beige);
+  background: var(--surface-hover);
 }
 
 .collapsible-body {
-  padding: 10px 12px 12px;
-  border-top: 1px solid rgba(124, 110, 90, 0.12);
-  background: var(--cream-soft);
+  padding: 10px 11px 12px;
+  border-top: 1px solid var(--border);
+  background: var(--panel);
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -868,7 +898,7 @@ input[type='range'].slider::-moz-range-thumb {
 .pin-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 6px;
 }
 
 .pin-row .btn {
@@ -880,10 +910,10 @@ input[type='range'].slider::-moz-range-thumb {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 8px 11px;
+  padding: 8px 10px;
   border-radius: var(--radius-md);
-  background: #fbe39c;
-  border: none;
+  background: rgba(0, 102, 255, 0.08);
+  border: 1px solid rgba(0, 102, 255, 0.25);
 }
 
 .pin-step-wrap {
@@ -902,9 +932,9 @@ input[type='range'].slider::-moz-range-thumb {
 }
 
 .pin-step-text {
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
 }
 
 .uv-preview-wrap {
@@ -918,8 +948,8 @@ input[type='range'].slider::-moz-range-thumb {
 .uv-preview-canvas {
   width: 160px;
   height: 160px;
-  border-radius: 10px;
-  border: 1px solid #efe4c6;
+  border-radius: 8px;
+  border: 1px solid var(--border);
   background: var(--bg-dark);
   display: block;
   touch-action: none;
@@ -933,9 +963,9 @@ input[type='range'].slider::-moz-range-thumb {
 .marquee-box {
   position: fixed;
   pointer-events: none;
-  border: 2px dashed #ea580c;
-  background: rgba(234, 88, 12, 0.14);
-  border-radius: 6px;
+  border: 2px dashed #0066ff;
+  background: rgba(0, 102, 255, 0.14);
+  border-radius: 5px;
   z-index: 25;
 }
 
@@ -947,7 +977,7 @@ input[type='range'].slider::-moz-range-thumb {
   color: var(--muted);
 }
 
-/* Webcam Preview Card (Bottom-left, borderless, soft rounded corners) */
+/* Webcam Preview Card (Bottom-left, visible across all background modes) */
 .preview-card {
   position: fixed;
   left: 20px;
@@ -958,7 +988,7 @@ input[type='range'].slider::-moz-range-thumb {
   border-radius: 12px;
   overflow: hidden;
   background: var(--bg-dark);
-  border: none;
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-float);
 }
 
@@ -987,58 +1017,52 @@ input[type='range'].slider::-moz-range-thumb {
   height: 24px;
   padding: 0;
   border-radius: 50%;
-  border: none;
-  background: rgba(255, 246, 214, 0.92);
-  color: var(--ink);
+  border: 1px solid var(--border);
+  background: rgba(255, 255, 255, 0.92);
+  color: var(--text);
   font-size: 15px;
   line-height: 1;
   cursor: pointer;
-  box-shadow: 0 1px 4px rgba(35, 33, 32, 0.18);
 }
 
 .preview-close:hover {
-  background: var(--yellow);
+  background: #ffffff;
 }
 
-/* Top-Left "How to Use" Soft Cream Button */
+/* Top-Left "How to Use" Roblox Light Mode Button */
 .help-trigger {
   position: fixed;
   top: 20px;
   left: 20px;
   z-index: 25;
-  height: 38px;
-  padding: 0 14px 0 9px;
+  height: 36px;
+  padding: 0 13px 0 9px;
   border-radius: 999px;
-  background: var(--cream);
-  border: none;
-  box-shadow: var(--shadow-soft);
-  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-panel);
+  color: var(--text);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  transition: background-color 0.14s ease, transform 0.08s ease;
+  gap: 7px;
+  transition: background-color 0.12s ease;
 }
 
 .help-trigger:hover {
-  background: var(--cream-soft);
-}
-
-.help-trigger:active {
-  transform: scale(0.98);
+  background: var(--surface);
 }
 
 .help-q {
-  width: 22px;
-  height: 22px;
+  width: 20px;
+  height: 20px;
   border-radius: 50%;
-  background: var(--yellow);
-  border: none;
-  color: #ffffff;
+  background: var(--surface-hover);
+  color: var(--text);
   font-size: 12px;
-  font-weight: 600;
+  font-weight: 700;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1047,64 +1071,58 @@ input[type='range'].slider::-moz-range-thumb {
 /* Top-Right "Show UI" Pill (visible when hidden via Eye icon or H) */
 .floating-toggle {
   position: fixed;
-  top: 24px;
-  right: 24px;
+  top: 20px;
+  right: 20px;
   z-index: 30;
-  height: 38px;
-  padding: 0 14px;
+  height: 36px;
+  padding: 0 13px;
   border-radius: 999px;
-  background: var(--cream);
-  border: none;
-  box-shadow: var(--shadow-soft);
-  color: var(--ink);
+  background: var(--panel);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-panel);
+  color: var(--text);
   font-size: 12.5px;
-  font-weight: 500;
+  font-weight: 600;
   cursor: pointer;
   display: inline-flex;
   align-items: center;
   gap: 7px;
-  transition: background-color 0.14s ease, transform 0.08s ease;
+  transition: background-color 0.12s ease;
 }
 
 .floating-toggle svg {
-  width: 18px;
-  height: 18px;
+  width: 17px;
+  height: 17px;
   display: block;
-  color: var(--accent);
+  color: var(--icon-muted);
 }
 
 .floating-toggle:hover {
-  background: var(--cream-soft);
-}
-
-.floating-toggle:active {
-  transform: scale(0.98);
+  background: var(--surface);
 }
 
 .kbd {
   display: inline-block;
-  font-family: 'Boblox Classic', ui-monospace, SFMono-Regular, Menlo, Consolas,
-    monospace;
   font-size: 10.5px;
-  font-weight: 500;
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: var(--cream-beige);
-  border: none;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--surface);
+  border: 1px solid var(--border);
   color: var(--muted);
 }
 
-/* 4-Step Soft Warm Onboarding Tour Card */
+/* 4-Step Roblox Light Mode Onboarding Tour Card */
 .tour-card {
   position: fixed;
-  top: 68px;
+  top: 66px;
   left: 20px;
   z-index: 50;
-  width: 322px;
+  width: 324px;
   max-width: calc(100vw - 40px);
-  border-radius: var(--radius-win);
-  background: var(--cream);
-  border: none;
+  border-radius: var(--radius-panel);
+  background: var(--panel);
+  border: 1px solid var(--border);
   box-shadow: var(--shadow-float);
   overflow: hidden;
   display: flex;
@@ -1112,7 +1130,8 @@ input[type='range'].slider::-moz-range-thumb {
 }
 
 .tour-top {
-  background: var(--yellow);
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
   padding: 10px 14px;
   display: flex;
   align-items: center;
@@ -1122,10 +1141,10 @@ input[type='range'].slider::-moz-range-thumb {
 
 .tour-step-badge {
   font-size: 11px;
-  font-weight: 600;
-  color: #ffffff;
+  font-weight: 700;
+  color: var(--muted);
   text-transform: uppercase;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.05em;
 }
 
 .tour-dots {
@@ -1138,14 +1157,13 @@ input[type='range'].slider::-moz-range-thumb {
   width: 7px;
   height: 7px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.55);
-  border: none;
+  background: var(--border-strong);
   transition: width 0.14s ease, background-color 0.14s ease;
 }
 
 .tour-dot.active {
   width: 18px;
-  background: #ffffff;
+  background: var(--accent);
 }
 
 .tour-body {
@@ -1157,9 +1175,11 @@ input[type='range'].slider::-moz-range-thumb {
 
 .tour-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
-  color: var(--ink);
+  font-family: 'Roblox Display', 'Builder Sans', sans-serif;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
 }
 
 .tour-desc {
@@ -1176,7 +1196,7 @@ input[type='range'].slider::-moz-range-thumb {
   justify-content: space-between;
   gap: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(124, 110, 90, 0.14);
+  border-top: 1px solid var(--border);
 }
 
 .tour-nav {
@@ -1190,21 +1210,21 @@ input[type='range'].slider::-moz-range-thumb {
   border: none;
   color: var(--muted);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
   padding: 4px 6px;
   cursor: pointer;
 }
 
 .tour-skip-btn:hover {
-  color: var(--ink);
+  color: var(--text);
 }
 
 .tour-btn {
   height: 31px;
   padding: 0 13px;
-  border-radius: 9px;
+  border-radius: var(--radius-md);
   font-size: 12px;
-  font-weight: 500;
+  font-weight: 600;
 }
 
 @media (max-width: 720px) {

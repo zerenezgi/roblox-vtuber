@@ -336,7 +336,7 @@ async function handleProxyRequest(
       return;
     }
 
-    // GET /api/roblox/avatar-headshot?userId=<id>
+    // GET /api/roblox/avatar-headshot?userId=<id>[&format=json]
     if (pathname === '/api/roblox/avatar-headshot' && req.method === 'GET') {
       const userId = url.searchParams.get('userId') ?? '';
       if (!NUMERIC_PATTERN.test(userId)) {
@@ -344,30 +344,53 @@ async function handleProxyRequest(
         return;
       }
 
-      const headers: Record<string, string> = { ...CLEAN_HEADERS };
-      if (apiKey) {
-        headers['x-api-key'] = apiKey;
+      const wantJson = url.searchParams.get('format') === 'json';
+      const thumbApiUrl = `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=150x150&format=Png&isCircular=true`;
+
+      let imageUrl = '';
+      let state = '';
+      let lastStatus = 502;
+      let lastBody = '';
+
+      for (let attempt = 0; attempt < 3; attempt++) {
+        // Public endpoint works cleanly without x-api-key; only retry with key if 401/403
+        let thumbRes = await fetch(thumbApiUrl, { headers: { ...CLEAN_HEADERS } });
+        if ((thumbRes.status === 401 || thumbRes.status === 403) && apiKey) {
+          thumbRes = await fetch(thumbApiUrl, {
+            headers: { ...CLEAN_HEADERS, 'x-api-key': apiKey },
+          });
+        }
+
+        lastStatus = thumbRes.status;
+        lastBody = await thumbRes.text();
+        if (!thumbRes.ok) {
+          logUpstreamError('/api/roblox/avatar-headshot', thumbRes.status, lastBody);
+          sendJson(res, thumbRes.status, {
+            error: `Roblox Headshot API returned ${thumbRes.status}.`,
+          });
+          return;
+        }
+
+        const parsed = JSON.parse(lastBody) as {
+          data?: Array<{ state?: string; imageUrl?: string }>;
+        };
+        const entry = parsed.data?.[0];
+        state = entry?.state ?? '';
+        imageUrl = entry?.imageUrl ?? '';
+
+        if (state === 'Completed' && imageUrl) break;
+        if (state === 'Pending' && attempt < 2) {
+          await new Promise((r) => setTimeout(r, 450));
+          continue;
+        }
+        break;
       }
 
-      const thumbRes = await fetch(
-        `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=150x150&format=Png&isCircular=false`,
-        { headers }
-      );
-      const thumbBody = await thumbRes.text();
-      if (!thumbRes.ok) {
-        logUpstreamError('/api/roblox/avatar-headshot', thumbRes.status, thumbBody);
-        sendJson(res, thumbRes.status, {
-          error: `Roblox Headshot API returned ${thumbRes.status}.`,
-        });
-        return;
-      }
-
-      const parsed = JSON.parse(thumbBody) as {
-        data?: Array<{ state?: string; imageUrl?: string }>;
-      };
-      const imageUrl = parsed.data?.[0]?.imageUrl;
       if (!imageUrl) {
-        sendJson(res, 404, { error: 'Avatar headshot not available.' });
+        sendJson(res, 404, {
+          error: `Avatar headshot not available (state: ${state || 'empty'}).`,
+          upstreamStatus: lastStatus,
+        });
         return;
       }
 
@@ -381,6 +404,15 @@ async function handleProxyRequest(
 
       if (targetUrl.protocol !== 'https:' || !isAllowedRbxCdnHost(targetUrl.hostname)) {
         sendJson(res, 403, { error: 'Headshot URL host is not allowed.' });
+        return;
+      }
+
+      if (wantJson) {
+        sendJson(res, 200, {
+          userId: Number(userId),
+          state,
+          imageUrl: targetUrl.toString(),
+        });
         return;
       }
 

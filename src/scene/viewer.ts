@@ -69,7 +69,7 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
 };
 
 const BG_HEX: Record<Exclude<BackgroundMode, 'transparent' | 'image'>, number> = {
-  paper: 0xe8e4dc,
+  paper: 0xf2f4f5,
   dark: 0x232120,
   green: 0x00ff00,
   magenta: 0xff00ff,
@@ -114,9 +114,9 @@ function createNeckGuide(): THREE.Group {
   }
   const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPoints);
   const ringMat = new THREE.LineBasicMaterial({
-    color: 0xf6b300,
+    color: 0x0066ff,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.85,
     depthTest: false,
   });
   const ring = new THREE.LineLoop(ringGeo, ringMat);
@@ -131,9 +131,9 @@ function createNeckGuide(): THREE.Group {
     new THREE.Vector3(0, 0, 1.15),
   ]);
   const crossMat = new THREE.LineBasicMaterial({
-    color: 0xf97316,
+    color: 0x0066ff,
     transparent: true,
-    opacity: 0.5,
+    opacity: 0.45,
     depthTest: false,
   });
   const cross = new THREE.LineSegments(crossGeo, crossMat);
@@ -257,8 +257,8 @@ export class AvatarViewer {
 
     this.applyLighting();
 
-    // Subtle ground grids (paper vs dark; hidden in chroma/image/transparent modes)
-    this.paperGridHelper = new THREE.GridHelper(12, 12, 0xd0cac0, 0xddd8ce);
+    // Subtle ground grids (light vs dark; hidden in chroma/image/transparent modes)
+    this.paperGridHelper = new THREE.GridHelper(12, 12, 0xd8dce0, 0xe5e7eb);
     this.paperGridHelper.position.y = 0;
     this.scene.add(this.paperGridHelper);
 

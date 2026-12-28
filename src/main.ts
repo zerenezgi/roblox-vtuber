@@ -296,43 +296,48 @@ function runControlMode(): void {
   <aside id="ui-shell" class="folder-window" aria-label="Roblox VTuber Controls">
     <nav id="tab-rail" class="folder-tabs" aria-label="Control tabs">
       <button class="folder-tab-btn active" type="button" data-tab="avatar" title="Avatar" aria-label="Avatar" aria-pressed="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="8.2" r="3.6" fill="currentColor" />
-          <path d="M5.5 19.6c.7-3.4 3.2-5.4 6.5-5.4s5.8 2 6.5 5.4Z" fill="currentColor" />
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8.2" r="3.6" />
+          <path d="M5.2 19.6c.7-3.4 3.3-5.4 6.8-5.4s6.1 2 6.8 5.4" />
         </svg>
+        <span class="tab-btn-label">Avatar</span>
       </button>
 
       <button class="folder-tab-btn" type="button" data-tab="tracking" title="Tracking" aria-label="Tracking" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="2.8" y="6.5" width="13.2" height="11" rx="2.4" />
           <path d="M16 10.2 21.2 7.4v9.2L16 13.8" />
         </svg>
+        <span class="tab-btn-label">Track</span>
       </button>
 
       <button class="folder-tab-btn" type="button" data-tab="audio" title="Audio" aria-label="Audio" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="8.8" y="3.5" width="6.4" height="10.2" rx="3.2" />
           <path d="M5.8 11.4a6.2 6.2 0 0 0 12.4 0" />
           <path d="M12 17.6v3.1" />
           <path d="M8.6 20.7h6.8" />
         </svg>
+        <span class="tab-btn-label">Audio</span>
       </button>
 
       <button class="folder-tab-btn" type="button" data-tab="scene" title="Scene & OBS" aria-label="Scene & OBS" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <rect x="3" y="4.5" width="18" height="12.2" rx="2.2" />
           <path d="M8.5 20h7" />
           <path d="M12 16.7V20" />
           <circle cx="8.3" cy="9.8" r="1.4" fill="currentColor" stroke="none" />
           <path d="m7.2 14 3.4-3.3 2.5 2.3 2.1-2 2.4 3" />
         </svg>
+        <span class="tab-btn-label">Scene</span>
       </button>
 
       <button id="hide-ui-btn" class="folder-tab-btn" type="button" title="Hide UI (H)" aria-label="Hide UI">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
           <path d="M2.2 12C4.2 7.8 7.8 5.5 12 5.5s7.8 2.3 9.8 6.5c-2 4.2-5.6 6.5-9.8 6.5S4.2 16.2 2.2 12Z" />
           <circle cx="12" cy="12" r="3" />
         </svg>
+        <span class="tab-btn-label">Hide</span>
       </button>
     </nav>
 
@@ -635,7 +640,7 @@ function runControlMode(): void {
           <span class="label">Background</span>
           <div class="bg-control-grid">
             <div class="segmented segmented-3" role="group" aria-label="Background mode">
-              <button class="seg-btn active" type="button" data-bg-mode="paper">Paper</button>
+              <button class="seg-btn active" type="button" data-bg-mode="paper">Light</button>
               <button class="seg-btn" type="button" data-bg-mode="dark">Dark</button>
               <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
             </div>
@@ -1400,11 +1405,50 @@ function runControlMode(): void {
     audioStatus.classList.toggle('connected', active);
   }
 
+  let headshotLoadSeq = 0;
+
+  async function loadAvatarHeadshot(userId: number, displayName: string): Promise<void> {
+    const seq = ++headshotLoadSeq;
+    infoAvatarImg.hidden = true;
+    infoAvatarFallback.style.display = '';
+    infoAvatarImg.alt = `${displayName} avatar headshot`;
+    infoAvatarImg.referrerPolicy = 'no-referrer';
+    delete infoAvatarImg.dataset.fallbackTried;
+    delete infoAvatarImg.dataset.proxyFallback;
+
+    try {
+      const res = await fetch(
+        `/api/roblox/avatar-headshot?userId=${userId}&format=json`
+      );
+      if (seq !== headshotLoadSeq) return;
+      if (res.ok) {
+        const data = (await res.json()) as { imageUrl?: string };
+        if (data.imageUrl) {
+          infoAvatarImg.dataset.proxyFallback = `/api/roblox/avatar-headshot?userId=${userId}`;
+          infoAvatarImg.src = data.imageUrl;
+          return;
+        }
+      }
+    } catch {
+      // Fall through to direct proxy image attempt
+    }
+
+    if (seq !== headshotLoadSeq) return;
+    infoAvatarImg.dataset.fallbackTried = '1';
+    infoAvatarImg.src = `/api/roblox/avatar-headshot?userId=${userId}`;
+  }
+
   infoAvatarImg.addEventListener('load', () => {
     infoAvatarImg.hidden = false;
     infoAvatarFallback.style.display = 'none';
   });
   infoAvatarImg.addEventListener('error', () => {
+    const proxyFallback = infoAvatarImg.dataset.proxyFallback;
+    if (proxyFallback && !infoAvatarImg.dataset.fallbackTried) {
+      infoAvatarImg.dataset.fallbackTried = '1';
+      infoAvatarImg.src = proxyFallback;
+      return;
+    }
     infoAvatarImg.hidden = true;
     infoAvatarFallback.style.display = '';
   });
@@ -1634,11 +1678,8 @@ function runControlMode(): void {
       infoDisplayName.textContent = result.user.displayName;
       infoUsername.textContent = `@${result.user.name}`;
       infoType.textContent = result.avatarType;
-      infoAvatarImg.hidden = true;
-      infoAvatarFallback.style.display = '';
-      infoAvatarImg.alt = `${result.user.displayName} avatar headshot`;
-      infoAvatarImg.src = `/api/roblox/avatar-headshot?userId=${result.user.id}`;
       avatarInfo.hidden = false;
+      void loadAvatarHeadshot(result.user.id, result.user.displayName);
 
       usernameInput.value = result.user.name;
       pushRecentUsername(appSettings, result.user.name);
