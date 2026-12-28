@@ -165,9 +165,9 @@ app.innerHTML = `
           <div class="slider-row">
             <div class="slider-header">
               <label class="slider-label" for="face-z-slider">Z Offset</label>
-              <span id="face-z-value" class="mono">0.018</span>
+              <span id="face-z-value" class="mono">0.025</span>
             </div>
-            <input id="face-z-slider" class="slider" type="range" min="-0.05" max="0.15" step="0.005" value="0.018" />
+            <input id="face-z-slider" class="slider" type="range" min="-0.05" max="0.15" step="0.005" value="0.025" />
           </div>
           <div class="slider-row">
             <div class="slider-header">
@@ -819,7 +819,7 @@ faceEyeSlider.addEventListener('input', applyFacePlacementFromSliders);
 
 faceResetBtn.addEventListener('click', () => {
   faceYSlider.value = '0';
-  faceZSlider.value = '0.018';
+  faceZSlider.value = '0.025';
   faceScaleSlider.value = '1.00';
   faceEyeSlider.value = '1.00';
   applyFacePlacementFromSliders();

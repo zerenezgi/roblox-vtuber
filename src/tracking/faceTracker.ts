@@ -226,7 +226,7 @@ export class FaceTracker {
     const calRoll = this.rawPose.roll - this.neutralOffset.roll;
 
     const yaw = this.mirror ? -calYaw : calYaw;
-    const pitch = -calPitch;
+    const pitch = calPitch;
     const roll = this.mirror ? -calRoll : calRoll;
 
     this.mappedPose = {

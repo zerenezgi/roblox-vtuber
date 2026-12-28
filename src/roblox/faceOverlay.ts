@@ -16,9 +16,10 @@ export interface FaceOverlayInput {
 }
 
 const DEFAULT_SKIN_COLOR = '#f2d5be';
+const DEFAULT_Z_OFFSET = 0.025;
 const CANVAS_WIDTH = 512;
 const CANVAS_HEIGHT = 384;
-const CYLINDER_ARC_RAD = 1.25;
+const CYLINDER_ARC_RAD = 1.05;
 const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
 
@@ -28,6 +29,19 @@ function rgbToHex(r: number, g: number, b: number): string {
       .toString(16)
       .padStart(2, '0');
   return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace(/^#/, '').trim();
+  if (clean.length === 6) {
+    const r = Number.parseInt(clean.slice(0, 2), 16);
+    const g = Number.parseInt(clean.slice(2, 4), 16);
+    const b = Number.parseInt(clean.slice(4, 6), 16);
+    if (!Number.isNaN(r) && !Number.isNaN(g) && !Number.isNaN(b)) {
+      return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+    }
+  }
+  return `rgba(242, 213, 190, ${alpha})`;
 }
 
 function median(values: number[]): number {
@@ -46,6 +60,7 @@ export class FaceOverlay {
   private readonly texture: THREE.CanvasTexture;
   private readonly material: THREE.MeshPhongMaterial;
   private mesh: THREE.Mesh | null = null;
+  private currentRadius = 0.75;
 
   private anchor: HeadSurfaceAnchor;
   private pivot: THREE.Vector3;
@@ -57,10 +72,15 @@ export class FaceOverlay {
   private hasManualColor = false;
   private placement: FacePlacement = {
     yOffset: 0,
-    zOffset: 0.018,
+    zOffset: DEFAULT_Z_OFFSET,
     scale: 1,
     eyeSpacing: 1,
   };
+
+  // Async texture sampling retry state (MTLLoader loads map_Kd asynchronously)
+  private pendingAutoSample = true;
+  private autoSampleRetryTimer = 0;
+  private autoSampleTotalElapsed = 0;
 
   // Eye blink state (with anti-jitter hold)
   private leftBlink = 0;
@@ -116,11 +136,12 @@ export class FaceOverlay {
       polygonOffsetUnits: -1,
       shininess: 8,
       specular: new THREE.Color(0x0c0d10),
-      side: THREE.FrontSide,
+      side: THREE.DoubleSide,
     });
 
     this.rebuildGeometry();
-    this.trySampleSkinColor(false);
+    const sampled = this.trySampleSkinColor(false);
+    this.pendingAutoSample = sampled === null;
     this.draw();
   }
 
@@ -140,6 +161,7 @@ export class FaceOverlay {
     this.skinColor = hex;
     if (isManual) {
       this.hasManualColor = true;
+      this.pendingAutoSample = false;
     }
     this.forceRedraw = true;
     this.draw();
@@ -147,7 +169,11 @@ export class FaceOverlay {
 
   public resyncAutoSkinColor(): string | null {
     this.hasManualColor = false;
-    return this.trySampleSkinColor(true);
+    const hex = this.trySampleSkinColor(true);
+    this.pendingAutoSample = hex === null;
+    this.autoSampleTotalElapsed = 0;
+    this.autoSampleRetryTimer = 0;
+    return hex;
   }
 
   public setPlacement(next: Partial<FacePlacement>): void {
@@ -160,7 +186,7 @@ export class FaceOverlay {
   public resetPlacement(): void {
     this.placement = {
       yOffset: 0,
-      zOffset: 0.018,
+      zOffset: DEFAULT_Z_OFFSET,
       scale: 1,
       eyeSpacing: 1,
     };
@@ -179,7 +205,9 @@ export class FaceOverlay {
     this.pivot.copy(pivot);
     this.rebuildGeometry();
     if (prevMesh !== anchor.headMesh && !this.hasManualColor) {
-      this.trySampleSkinColor(false);
+      const hex = this.trySampleSkinColor(false);
+      this.pendingAutoSample = hex === null;
+      this.autoSampleTotalElapsed = 0;
     }
   }
 
@@ -190,12 +218,13 @@ export class FaceOverlay {
       this.mesh = null;
     }
 
-    const radius = Math.max(this.anchor.width, this.anchor.depth) * 0.502;
-    const patchHeight = this.anchor.height * 0.78;
+    // Gentle cylinder curvature matching rounded/blocky Roblox heads without clipping side hair
+    this.currentRadius = Math.max(this.anchor.width * 0.65, this.anchor.depth * 0.55);
+    const patchHeight = this.anchor.height * 0.76;
 
     const geo = new THREE.CylinderGeometry(
-      radius,
-      radius,
+      this.currentRadius,
+      this.currentRadius,
       patchHeight,
       24,
       1,
@@ -217,9 +246,11 @@ export class FaceOverlay {
   private updateMeshTransform(): void {
     if (!this.mesh) return;
 
+    // Anchor cylinder apex directly to the head's front surface (+Z) + zOffset
     const localX = this.anchor.centerX - this.pivot.x;
     const localY = this.anchor.centerY - this.pivot.y + this.placement.yOffset;
-    const localZ = this.anchor.centerZ - this.pivot.z + this.placement.zOffset;
+    const localZ =
+      this.anchor.frontZ - this.pivot.z - this.currentRadius + this.placement.zOffset;
 
     this.mesh.position.set(localX, localY, localZ);
     this.mesh.scale.set(this.placement.scale, this.placement.scale, 1);
@@ -240,7 +271,10 @@ export class FaceOverlay {
     const mat = Array.isArray(headMesh.material)
       ? headMesh.material[0]
       : headMesh.material;
-    if (!(mat instanceof THREE.MeshPhongMaterial) && !(mat instanceof THREE.MeshStandardMaterial)) {
+    if (
+      !(mat instanceof THREE.MeshPhongMaterial) &&
+      !(mat instanceof THREE.MeshStandardMaterial)
+    ) {
       return null;
     }
 
@@ -249,13 +283,17 @@ export class FaceOverlay {
 
     const image = map.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 
-    if (image instanceof HTMLImageElement && (!image.complete || image.naturalWidth === 0)) {
+    if (
+      image instanceof HTMLImageElement &&
+      (!image.complete || image.naturalWidth === 0)
+    ) {
       this.clearPendingImageListener();
       const listener = () => {
         if (this.disposed) return;
         this.clearPendingImageListener();
         if (!this.hasManualColor) {
-          this.trySampleSkinColor(false);
+          const hex = this.trySampleSkinColor(false);
+          if (hex) this.pendingAutoSample = false;
         }
       };
       this.pendingImage = image;
@@ -265,16 +303,12 @@ export class FaceOverlay {
     }
 
     const width =
-      image instanceof HTMLImageElement
-        ? image.naturalWidth
-        : image.width;
+      image instanceof HTMLImageElement ? image.naturalWidth : image.width;
     const height =
-      image instanceof HTMLImageElement
-        ? image.naturalHeight
-        : image.height;
+      image instanceof HTMLImageElement ? image.naturalHeight : image.height;
     if (width <= 0 || height <= 0) return null;
 
-    const sampleSize = Math.min(128, Math.max(width, height));
+    const sampleSize = Math.min(512, Math.max(width, height));
     const sampleCanvas = document.createElement('canvas');
     sampleCanvas.width = sampleSize;
     sampleCanvas.height = sampleSize;
@@ -300,14 +334,16 @@ export class FaceOverlay {
     const bs: number[] = [];
 
     if (uvAttr && uvAttr.count > 0) {
-      const targetSamples = 120;
+      const targetSamples = 200;
       const step = Math.max(1, Math.floor(uvAttr.count / targetSamples));
       for (let i = 0; i < uvAttr.count; i += step) {
         const u = uvAttr.getX(i);
         const v = uvAttr.getY(i);
         const px = Math.min(sampleSize - 1, Math.max(0, Math.floor(u * sampleSize)));
-        // Canvas Y is top-down while WebGL UV V is bottom-up
-        const py = Math.min(sampleSize - 1, Math.max(0, Math.floor((1 - v) * sampleSize)));
+        const py = Math.min(
+          sampleSize - 1,
+          Math.max(0, Math.floor((1 - v) * sampleSize))
+        );
         const idx = (py * sampleSize + px) * 4;
         const a = imgData.data[idx + 3];
         if (a < 200) continue;
@@ -328,13 +364,27 @@ export class FaceOverlay {
       this.draw();
       this.onAutoColorSampled?.(hex);
     }
+    this.pendingAutoSample = false;
     return hex;
   }
 
   public update(dt: number, input: FaceOverlayInput): void {
-    if (!this.enabled) return;
-
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+
+    // Retry async texture sampling until MTLLoader finishes loading map_Kd
+    if (this.pendingAutoSample && !this.hasManualColor) {
+      this.autoSampleTotalElapsed += clampedDt;
+      this.autoSampleRetryTimer += clampedDt;
+      if (this.autoSampleRetryTimer >= 0.15) {
+        this.autoSampleRetryTimer = 0;
+        const hex = this.trySampleSkinColor(false);
+        if (hex || this.autoSampleTotalElapsed >= 6.0) {
+          this.pendingAutoSample = false;
+        }
+      }
+    }
+
+    if (!this.enabled) return;
 
     let targetLeftBlink = 0;
     let targetRightBlink = 0;
@@ -433,9 +483,9 @@ export class FaceOverlay {
       ctx.scale(1.18, 0.92);
       const maskRadius = 195;
       const grad = ctx.createRadialGradient(0, 0, maskRadius * 0.72, 0, 0, maskRadius);
-      grad.addColorStop(0, this.skinColor);
-      grad.addColorStop(0.76, this.skinColor);
-      grad.addColorStop(1, `${this.skinColor}00`);
+      grad.addColorStop(0, hexToRgba(this.skinColor, 1));
+      grad.addColorStop(0.76, hexToRgba(this.skinColor, 1));
+      grad.addColorStop(1, hexToRgba(this.skinColor, 0));
       ctx.fillStyle = grad;
       ctx.beginPath();
       ctx.arc(0, 0, maskRadius, 0, Math.PI * 2);

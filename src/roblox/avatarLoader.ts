@@ -112,6 +112,10 @@ export async function loadAvatarFromPayload(
     rawBox.max.z - rawBox.min.z,
     1
   );
+  // Roblox avatar-3d OBJs normally face -Z (manifest camera is at negative Z); flip 180° to face +Z
+  const shouldFlip180 = payload.manifest.camera
+    ? payload.manifest.camera.position.z < center.z
+    : true;
 
   const meshes: THREE.Mesh[] = [];
   const usedNames = new Set<string>();
@@ -138,9 +142,12 @@ export async function loadAvatarFromPayload(
       child.name = uniqueName;
       child.userData.partName = uniqueName;
 
-      // Bake normalization (center X/Z at 0, feet at y = 0) into geometry for drift-free reparenting
+      // Bake normalization (center X/Z at 0, feet at y = 0, face +Z) into geometry for drift-free reparenting
       if (!translatedGeometries.has(child.geometry)) {
         child.geometry.translate(-center.x, -rawBox.min.y, -center.z);
+        if (shouldFlip180) {
+          child.geometry.rotateY(Math.PI);
+        }
         child.geometry.computeBoundingBox();
         child.geometry.computeBoundingSphere();
         translatedGeometries.add(child.geometry);
