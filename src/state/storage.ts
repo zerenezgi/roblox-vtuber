@@ -15,6 +15,7 @@ export interface AppSettings {
   mirror: boolean;
   previewEnabled: boolean;
   idleSway: boolean;
+  micDeviceId: string;
   micThreshold: number;
   micBounce: number;
 }
@@ -40,6 +41,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   mirror: true,
   previewEnabled: true,
   idleSway: true,
+  micDeviceId: '',
   micThreshold: 0.04,
   micBounce: 1.0,
 };
@@ -119,6 +121,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.idleSway === 'boolean'
           ? parsed.idleSway
           : DEFAULT_APP_SETTINGS.idleSway,
+      micDeviceId:
+        typeof parsed.micDeviceId === 'string'
+          ? parsed.micDeviceId.trim()
+          : DEFAULT_APP_SETTINGS.micDeviceId,
       micThreshold:
         typeof parsed.micThreshold === 'number' && Number.isFinite(parsed.micThreshold)
           ? clamp(parsed.micThreshold, 0.01, 0.25)

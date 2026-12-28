@@ -219,6 +219,46 @@ body.overlay-mode .viewport[data-bg='transparent'] {
   border-color: var(--accent);
 }
 
+.select {
+  width: 100%;
+  min-width: 0;
+  height: 30px;
+  padding: 0 26px 0 9px;
+  background-color: #121318;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%239196a3' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: var(--text);
+  font-size: 12px;
+  outline: none;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.select:hover:not(:disabled) {
+  border-color: #3a3f4d;
+}
+
+.select:focus {
+  border-color: var(--accent);
+}
+
+.select:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.select option {
+  background: #18191e;
+  color: var(--text);
+}
+
 .btn {
   height: 34px;
   padding: 0 12px;

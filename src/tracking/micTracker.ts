@@ -5,6 +5,16 @@ export interface MicReading {
   voiceLevel: number;
 }
 
+export interface AudioInputDevice {
+  deviceId: string;
+  label: string;
+}
+
+export interface MicStartResult {
+  fellBackToDefault: boolean;
+  activeDeviceId: string;
+}
+
 export class MicTracker {
   private stream: MediaStream | null = null;
   private audioCtx: AudioContext | null = null;
@@ -13,6 +23,7 @@ export class MicTracker {
   private buffer: Float32Array<ArrayBuffer> | null = null;
 
   private active = false;
+  private selectedDeviceId = '';
   private threshold = 0.04;
   private gain = 1.0;
   private smoothedSpeaking = 0;
@@ -20,6 +31,14 @@ export class MicTracker {
 
   public isActive(): boolean {
     return this.active;
+  }
+
+  public getSelectedDeviceId(): string {
+    return this.selectedDeviceId;
+  }
+
+  public setSelectedDeviceId(deviceId: string): void {
+    this.selectedDeviceId = deviceId.trim();
   }
 
   public setThreshold(value: number): void {
@@ -30,21 +49,88 @@ export class MicTracker {
     this.gain = Math.min(2.0, Math.max(0, value));
   }
 
-  public async start(): Promise<void> {
-    if (this.active) return;
+  public async listInputDevices(): Promise<AudioInputDevice[]> {
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      return [];
+    }
 
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    const seen = new Set<string>();
+    const results: AudioInputDevice[] = [];
+    let unnamedIndex = 1;
+
+    for (const dev of devices) {
+      if (dev.kind !== 'audioinput') continue;
+      const id = dev.deviceId.trim();
+      // Skip empty (pre-permission placeholder) and browser virtual 'default' alias
+      if (!id || id === 'default' || seen.has(id)) continue;
+      seen.add(id);
+
+      const label = dev.label.trim() || `Microphone ${unnamedIndex++}`;
+      results.push({ deviceId: id, label });
+    }
+
+    return results;
+  }
+
+  public async start(deviceId?: string): Promise<MicStartResult> {
     if (!navigator.mediaDevices?.getUserMedia) {
       throw new Error('Microphone API is not available in this browser.');
     }
 
-    const stream = await navigator.mediaDevices.getUserMedia({
-      audio: {
-        echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
-      },
-      video: false,
-    });
+    const targetId = (
+      deviceId !== undefined ? deviceId : this.selectedDeviceId
+    ).trim();
+    this.selectedDeviceId = targetId;
+
+    // Cleanly release any previous stream before opening the new device
+    if (this.active || this.stream || this.audioCtx) {
+      this.stop();
+    }
+
+    const baseAudio: MediaTrackConstraints = {
+      echoCancellation: true,
+      noiseSuppression: true,
+      autoGainControl: true,
+    };
+
+    let stream: MediaStream;
+    let fellBackToDefault = false;
+    let activeDeviceId = targetId;
+
+    if (targetId) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            ...baseAudio,
+            deviceId: { exact: targetId },
+          },
+          video: false,
+        });
+      } catch (err) {
+        const name = err instanceof DOMException ? err.name : '';
+        const isDeviceMissing =
+          name === 'OverconstrainedError' ||
+          name === 'NotFoundError' ||
+          name === 'ConstraintNotSatisfiedError';
+        if (!isDeviceMissing) {
+          throw err;
+        }
+        // Saved/selected device was unplugged or unavailable — fall back to default
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: baseAudio,
+          video: false,
+        });
+        fellBackToDefault = true;
+        activeDeviceId = '';
+        this.selectedDeviceId = '';
+      }
+    } else {
+      stream = await navigator.mediaDevices.getUserMedia({
+        audio: baseAudio,
+        video: false,
+      });
+    }
 
     const audioCtx = new AudioContext();
     if (audioCtx.state === 'suspended') {
@@ -65,6 +151,8 @@ export class MicTracker {
     this.smoothedSpeaking = 0;
     this.lastRawLevel = 0;
     this.active = true;
+
+    return { fellBackToDefault, activeDeviceId };
   }
 
   public update(dt: number): MicReading {

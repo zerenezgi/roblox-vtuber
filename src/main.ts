@@ -304,6 +304,10 @@ function runControlMode(): void {
         </div>
       </div>
 
+      <select id="mic-device-select" class="select" aria-label="Microphone input device" title="Microphone input device">
+        <option value="">Default Microphone</option>
+      </select>
+
       <div class="slider-row">
         <div class="slider-header">
           <label class="slider-label" for="mic-threshold-slider">Threshold</label>
@@ -559,6 +563,7 @@ function runControlMode(): void {
   const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
   const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
+  const micDeviceSelect = document.querySelector<HTMLSelectElement>('#mic-device-select')!;
   const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
   const micThresholdMark = document.querySelector<HTMLDivElement>('#mic-threshold-mark')!;
   const micThresholdSlider = document.querySelector<HTMLInputElement>('#mic-threshold-slider')!;
@@ -1176,6 +1181,7 @@ function runControlMode(): void {
   previewBtn.classList.toggle('active', previewEnabled);
   previewBtn.setAttribute('aria-pressed', String(previewEnabled));
 
+  micTracker.setSelectedDeviceId(appSettings.micDeviceId);
   micTracker.setThreshold(appSettings.micThreshold);
   const thrPct = Math.round(appSettings.micThreshold * 100);
   micThresholdSlider.value = String(thrPct);
@@ -1480,7 +1486,81 @@ function runControlMode(): void {
     saveAppSettings(appSettings);
   });
 
+  let selectedMicDeviceId = appSettings.micDeviceId;
+  let isSwitchingMic = false;
+
+  async function refreshMicDevices(autoFallbackIfActive = false): Promise<void> {
+    try {
+      const devices = await micTracker.listInputDevices();
+      micDeviceSelect.innerHTML = '';
+
+      const defaultOpt = document.createElement('option');
+      defaultOpt.value = '';
+      defaultOpt.textContent = 'Default Microphone';
+      micDeviceSelect.appendChild(defaultOpt);
+
+      for (const dev of devices) {
+        const opt = document.createElement('option');
+        opt.value = dev.deviceId;
+        opt.textContent = dev.label;
+        micDeviceSelect.appendChild(opt);
+      }
+
+      const foundSelected =
+        selectedMicDeviceId !== '' &&
+        devices.some((dev) => dev.deviceId === selectedMicDeviceId);
+
+      if (foundSelected) {
+        micDeviceSelect.value = selectedMicDeviceId;
+      } else if (selectedMicDeviceId !== '' && devices.length > 0) {
+        // Real device list is available and the saved/active device was unplugged
+        selectedMicDeviceId = '';
+        micTracker.setSelectedDeviceId('');
+        appSettings.micDeviceId = '';
+        saveAppSettings(appSettings);
+        micDeviceSelect.value = '';
+
+        if (autoFallbackIfActive && micTracker.isActive() && !isSwitchingMic) {
+          isSwitchingMic = true;
+          micBtn.disabled = true;
+          micDeviceSelect.disabled = true;
+          try {
+            await micTracker.start('');
+            setStatus('Previous microphone disconnected; switched to Default Microphone.', 'ok');
+          } catch (err) {
+            const message =
+              err instanceof Error ? err.message : 'Failed to switch to Default Microphone.';
+            setStatus(message, 'error');
+            micBtn.textContent = 'Start Mic';
+            micBtn.classList.remove('btn-active');
+            updateTrackingStatusBadge(
+              faceTracker.getState().fps,
+              faceTracker.getState().delegate
+            );
+          } finally {
+            isSwitchingMic = false;
+            micBtn.disabled = false;
+            micDeviceSelect.disabled = false;
+          }
+        }
+      } else {
+        // Pre-permission (devices empty) or default already selected
+        micDeviceSelect.value = '';
+      }
+    } catch {
+      // Ignore enumerateDevices errors on restricted browsers
+    }
+  }
+
+  const handleMediaDeviceChange = (): void => {
+    void refreshMicDevices(true);
+  };
+  navigator.mediaDevices?.addEventListener?.('devicechange', handleMediaDeviceChange);
+  void refreshMicDevices(false);
+
   micBtn.addEventListener('click', async () => {
+    if (isSwitchingMic) return;
+
     if (micTracker.isActive()) {
       micTracker.stop();
       micBtn.textContent = 'Start Mic';
@@ -1492,23 +1572,72 @@ function runControlMode(): void {
       return;
     }
 
+    isSwitchingMic = true;
     micBtn.disabled = true;
+    micDeviceSelect.disabled = true;
     micBtn.textContent = 'Starting...';
     try {
-      await micTracker.start();
+      const result = await micTracker.start(selectedMicDeviceId);
+      if (result.fellBackToDefault) {
+        selectedMicDeviceId = '';
+        appSettings.micDeviceId = '';
+        saveAppSettings(appSettings);
+        setStatus('Saved microphone unavailable; using Default Microphone.', 'ok');
+      }
       micBtn.textContent = 'Stop Mic';
       micBtn.classList.add('btn-active');
       updateTrackingStatusBadge(
         faceTracker.getState().fps,
         faceTracker.getState().delegate
       );
+      await refreshMicDevices(false);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start microphone.';
       setStatus(message, 'error');
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
     } finally {
+      isSwitchingMic = false;
       micBtn.disabled = false;
+      micDeviceSelect.disabled = false;
+    }
+  });
+
+  micDeviceSelect.addEventListener('change', async () => {
+    const nextId = micDeviceSelect.value.trim();
+    selectedMicDeviceId = nextId;
+    micTracker.setSelectedDeviceId(nextId);
+    appSettings.micDeviceId = nextId;
+    saveAppSettings(appSettings);
+
+    if (!micTracker.isActive() || isSwitchingMic) return;
+
+    isSwitchingMic = true;
+    micBtn.disabled = true;
+    micDeviceSelect.disabled = true;
+    try {
+      const result = await micTracker.start(nextId);
+      if (result.fellBackToDefault) {
+        selectedMicDeviceId = '';
+        appSettings.micDeviceId = '';
+        saveAppSettings(appSettings);
+        setStatus('Selected microphone unavailable; switched to Default Microphone.', 'ok');
+      }
+      await refreshMicDevices(false);
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to switch microphone.';
+      setStatus(message, 'error');
+      micTracker.stop();
+      micBtn.textContent = 'Start Mic';
+      micBtn.classList.remove('btn-active');
+      updateTrackingStatusBadge(
+        faceTracker.getState().fps,
+        faceTracker.getState().delegate
+      );
+    } finally {
+      isSwitchingMic = false;
+      micBtn.disabled = false;
+      micDeviceSelect.disabled = false;
     }
   });
 
@@ -1780,6 +1909,7 @@ function runControlMode(): void {
   });
 
   window.addEventListener('beforeunload', () => {
+    navigator.mediaDevices?.removeEventListener?.('devicechange', handleMediaDeviceChange);
     cancelPinFace();
     controlSync.dispose();
     activeFaceRig?.dispose();
