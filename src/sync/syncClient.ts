@@ -12,6 +12,7 @@ export interface SyncStatePacket {
   brightness: number;
   neckRatio: number;
   idleSway: boolean;
+  armSway?: number;
   faceRigEnabled: boolean;
   faceRigSettings: FaceRigSettings;
   faceMode?: FaceRigMode;
@@ -38,6 +39,7 @@ export interface SyncFramePacket {
   voiceLevel?: number;
   idleEnabled: boolean;
   swayEnabled: boolean;
+  armSway?: number;
   blinkL: number;
   blinkR: number;
   mouthOpen: number;

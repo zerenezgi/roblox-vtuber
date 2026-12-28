@@ -128,12 +128,14 @@ function runOverlayMode(): void {
   let pendingState: SyncStatePacket | null = null;
   let latestFrame: SyncFramePacket | null = null;
   let idleSwayEnabled = true;
+  let armSwayRatio = 1;
 
   const applyStateToLoadedAvatar = (state: SyncStatePacket): void => {
     viewer.setLightingPreset(state.lightingPreset);
     viewer.setBrightness(state.brightness);
     viewer.setCameraPose(state.camera);
     idleSwayEnabled = state.idleSway ?? true;
+    armSwayRatio = state.armSway ?? armSwayRatio;
 
     if (activeRig) {
       if (Math.abs(activeRig.getNeckRatio() - state.neckRatio) > 0.001) {
@@ -237,6 +239,7 @@ function runOverlayMode(): void {
       viewer.setLightingPreset(state.lightingPreset);
       viewer.setBrightness(state.brightness);
       idleSwayEnabled = state.idleSway ?? true;
+      armSwayRatio = state.armSway ?? armSwayRatio;
 
       const nextUser = state.username.trim().toLowerCase();
       if (!nextUser) return;
@@ -286,6 +289,7 @@ function runOverlayMode(): void {
           voiceLevel: latestFrame.voiceLevel ?? latestFrame.speaking,
           idleEnabled: latestFrame.idleEnabled,
           swayEnabled: latestFrame.swayEnabled ?? idleSwayEnabled,
+          armSway: latestFrame.armSway ?? armSwayRatio,
         });
       } else {
         activeRig.update(dt, {
@@ -297,6 +301,7 @@ function runOverlayMode(): void {
           voiceLevel: 0,
           idleEnabled: true,
           swayEnabled: idleSwayEnabled,
+          armSway: armSwayRatio,
         });
       }
     }
@@ -725,6 +730,14 @@ function runControlMode(): void {
             </div>
             <input id="smoothing-slider" class="slider" type="range" min="0" max="85" step="5" value="40" />
           </div>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="arm-sway-slider">Arm Sway</label>
+              <span id="arm-sway-value" class="mono">100%</span>
+            </div>
+            <input id="arm-sway-slider" class="slider" type="range" min="0" max="100" step="5" value="100" />
+          </div>
         </section>
       </div>
 
@@ -936,6 +949,8 @@ function runControlMode(): void {
   );
   const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
   const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
+  const armSwaySlider = document.querySelector<HTMLInputElement>('#arm-sway-slider')!;
+  const armSwayValue = document.querySelector<HTMLSpanElement>('#arm-sway-value')!;
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
   const micDeviceSelect = document.querySelector<HTMLSelectElement>('#mic-device-select')!;
   const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
@@ -1020,6 +1035,7 @@ function runControlMode(): void {
   let activeCameraPreset: CameraPreset | null = 'bust';
   let faceRigEnabled = true;
   let idleSwayEnabled = appSettings.idleSway;
+  let armSwayRatio = appSettings.armSway;
   let showFaceBoxes = false;
   let activePinStep: 0 | 1 | 2 | 3 = 0;
   let collectedPins: Partial<{
@@ -1178,6 +1194,7 @@ function runControlMode(): void {
       brightness,
       neckRatio: activeRig.getNeckRatio(),
       idleSway: idleSwayEnabled,
+      armSway: armSwayRatio,
       faceRigEnabled,
       faceRigSettings: activeFaceRig?.getSettings() ?? {
         intensity: 1,
@@ -1906,6 +1923,10 @@ function runControlMode(): void {
   smoothingSlider.value = String(Math.round(smoothingRatio * 100));
   smoothingValue.textContent = `${Math.round(smoothingRatio * 100)}%`;
 
+  armSwayRatio = appSettings.armSway;
+  armSwaySlider.value = String(Math.round(armSwayRatio * 100));
+  armSwayValue.textContent = `${Math.round(armSwayRatio * 100)}%`;
+
   faceTracker.setMirror(appSettings.mirror);
   mirrorBtn.classList.toggle('active', appSettings.mirror);
   mirrorBtn.setAttribute('aria-pressed', String(appSettings.mirror));
@@ -1992,6 +2013,7 @@ function runControlMode(): void {
         voiceLevel: effVoiceLevel,
         idleEnabled: effIdle,
         swayEnabled: idleSwayEnabled,
+        armSway: armSwayRatio,
       });
     }
 
@@ -2024,6 +2046,7 @@ function runControlMode(): void {
         voiceLevel: effVoiceLevel,
         idleEnabled: effIdle,
         swayEnabled: idleSwayEnabled,
+        armSway: armSwayRatio,
         blinkL: anim.blinkL,
         blinkR: anim.blinkR,
         mouthOpen: anim.mouthOpen,
@@ -2285,6 +2308,16 @@ function runControlMode(): void {
     updateSliderFill(smoothingSlider);
     appSettings.smoothing = smoothingRatio;
     saveAppSettings(appSettings);
+  });
+
+  armSwaySlider.addEventListener('input', () => {
+    const pct = Number.parseFloat(armSwaySlider.value);
+    armSwayRatio = pct / 100;
+    armSwayValue.textContent = `${pct}%`;
+    updateSliderFill(armSwaySlider);
+    appSettings.armSway = armSwayRatio;
+    saveAppSettings(appSettings);
+    scheduleSyncState(80);
   });
 
   let selectedMicDeviceId = appSettings.micDeviceId;
