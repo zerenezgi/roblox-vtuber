@@ -135,6 +135,8 @@ export class AvatarViewer {
 
   private pickMode = false;
   private onMeshPick: ((meshName: string) => void) | null = null;
+  private pointPickTarget: THREE.Object3D | null = null;
+  private onPointPick: ((worldPoint: THREE.Vector3) => void) | null = null;
   private pointerDownPos = { x: 0, y: 0 };
 
   private avatarRoot: THREE.Group | null = null;
@@ -259,7 +261,30 @@ export class AvatarViewer {
   public setPickMode(enabled: boolean, onPick?: (meshName: string) => void): void {
     this.pickMode = enabled;
     this.onMeshPick = enabled && onPick ? onPick : null;
-    this.renderer.domElement.style.cursor = enabled ? 'crosshair' : '';
+    if (enabled) {
+      this.pointPickTarget = null;
+      this.onPointPick = null;
+    }
+    this.renderer.domElement.style.cursor =
+      enabled || this.pointPickTarget ? 'crosshair' : '';
+  }
+
+  public getRenderer(): THREE.WebGLRenderer {
+    return this.renderer;
+  }
+
+  public setPointPickTarget(
+    target: THREE.Object3D | null,
+    onPick?: (worldPoint: THREE.Vector3) => void
+  ): void {
+    this.pointPickTarget = target;
+    this.onPointPick = target && onPick ? onPick : null;
+    if (target) {
+      this.pickMode = false;
+      this.onMeshPick = null;
+    }
+    this.renderer.domElement.style.cursor =
+      target || this.pickMode ? 'crosshair' : '';
   }
 
   public setFrameCallback(cb: ((dt: number) => void) | null): void {
@@ -326,8 +351,13 @@ export class AvatarViewer {
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
-    if (!this.pickMode || !this.avatarRoot || !this.onMeshPick) return;
     if (event.button !== 0) return;
+    if (
+      !this.pointPickTarget &&
+      (!this.pickMode || !this.avatarRoot || !this.onMeshPick)
+    ) {
+      return;
+    }
 
     const dx = event.clientX - this.pointerDownPos.x;
     const dy = event.clientY - this.pointerDownPos.y;
@@ -338,6 +368,16 @@ export class AvatarViewer {
     this.pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+
+    if (this.pointPickTarget && this.onPointPick) {
+      const hits = this.raycaster.intersectObject(this.pointPickTarget, false);
+      if (hits.length > 0) {
+        this.onPointPick(hits[0].point.clone());
+      }
+      return;
+    }
+
+    if (!this.avatarRoot || !this.onMeshPick) return;
     const hits = this.raycaster.intersectObject(this.avatarRoot, true);
 
     for (const hit of hits) {

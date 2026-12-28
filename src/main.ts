@@ -1,8 +1,11 @@
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
-import { FaceOverlay } from './roblox/faceOverlay';
-import { MouthTalkEffect } from './roblox/mouthFlex';
+import {
+  ProceduralFaceRig,
+  type FaceAnchors,
+  type Vec3Tuple,
+} from './roblox/faceRig';
 import type { AvatarRig } from './roblox/rig';
 import {
   AvatarViewer,
@@ -136,61 +139,61 @@ app.innerHTML = `
 
     <section id="face-section" class="section" hidden>
       <div class="section-head">
-        <span class="label">Face</span>
-        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Eye blink mode">
-          <button class="seg-btn seg-btn-mini active" type="button" data-face-mode="blink">Blink</button>
+        <span class="label">Face Rig</span>
+        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Face rig toggle">
+          <button class="seg-btn seg-btn-mini active" type="button" data-face-mode="on">On</button>
           <button class="seg-btn seg-btn-mini" type="button" data-face-mode="off">Off</button>
         </div>
       </div>
-      <div class="face-mask-row">
-        <button id="mouth-talk-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
-          Mouth Talk
+
+      <div class="pin-row">
+        <button id="pin-face-btn" class="btn btn-secondary btn-compact" type="button">
+          Pin Face
         </button>
-        <input id="face-color-input" class="color-swatch" type="color" value="#f2d5be" title="Eyelid skin color" />
-        <button id="face-color-auto-btn" class="mini-btn mini-btn-tall" type="button" title="Sample skin color from head">
-          Auto
-        </button>
+        <span id="face-source-pill" class="summary-pill mono">Default</span>
       </div>
-      <details id="face-placement-details" class="collapsible">
-        <summary class="collapsible-summary">
-          <span>Face Placement</span>
-          <span class="summary-pill mono">Align</span>
-        </summary>
-        <div class="collapsible-body">
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="face-y-slider">Y Offset</label>
-              <span id="face-y-value" class="mono">0.000</span>
-            </div>
-            <input id="face-y-slider" class="slider" type="range" min="-0.25" max="0.25" step="0.005" value="0" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="face-z-slider">Z Offset</label>
-              <span id="face-z-value" class="mono">0.025</span>
-            </div>
-            <input id="face-z-slider" class="slider" type="range" min="-0.05" max="0.15" step="0.005" value="0.025" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="face-scale-slider">Scale</label>
-              <span id="face-scale-value" class="mono">100%</span>
-            </div>
-            <input id="face-scale-slider" class="slider" type="range" min="0.60" max="1.50" step="0.02" value="1.00" />
-          </div>
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="face-eye-slider">Eye Spacing</label>
-              <span id="face-eye-value" class="mono">100%</span>
-            </div>
-            <input id="face-eye-slider" class="slider" type="range" min="0.70" max="1.40" step="0.02" value="1.00" />
-          </div>
-          <div class="parts-actions">
-            <button id="face-test-blink-btn" class="mini-btn" type="button">Test Blink</button>
-            <button id="face-reset-btn" class="mini-btn" type="button">Reset</button>
-          </div>
+
+      <div id="pin-guide" class="pin-guide" hidden>
+        <span id="pin-step-text" class="pin-step-text">1/3 Click Left Eye</span>
+        <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="face-intensity-slider">Intensity</label>
+          <span id="face-intensity-value" class="mono">100%</span>
         </div>
-      </details>
+        <input
+          id="face-intensity-slider"
+          class="slider"
+          type="range"
+          min="0.50"
+          max="2.00"
+          step="0.05"
+          value="1.00"
+        />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
+          <span id="mouth-narrow-value" class="mono">0%</span>
+        </div>
+        <input
+          id="mouth-narrow-slider"
+          class="slider"
+          type="range"
+          min="0"
+          max="1.00"
+          step="0.05"
+          value="0"
+        />
+      </div>
+
+      <div class="parts-actions">
+        <button id="face-test-blink-btn" class="mini-btn mini-btn-tall" type="button">Test Blink</button>
+        <button id="face-test-talk-btn" class="mini-btn mini-btn-tall" type="button">Test Talk</button>
+      </div>
     </section>
 
     <section id="rig-section" class="section" hidden>
@@ -349,19 +352,17 @@ const faceSection = document.querySelector<HTMLElement>('#face-section')!;
 const faceModeButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
 );
-const mouthTalkBtn = document.querySelector<HTMLButtonElement>('#mouth-talk-btn')!;
-const faceColorInput = document.querySelector<HTMLInputElement>('#face-color-input')!;
-const faceColorAutoBtn = document.querySelector<HTMLButtonElement>('#face-color-auto-btn')!;
-const faceYSlider = document.querySelector<HTMLInputElement>('#face-y-slider')!;
-const faceYValue = document.querySelector<HTMLSpanElement>('#face-y-value')!;
-const faceZSlider = document.querySelector<HTMLInputElement>('#face-z-slider')!;
-const faceZValue = document.querySelector<HTMLSpanElement>('#face-z-value')!;
-const faceScaleSlider = document.querySelector<HTMLInputElement>('#face-scale-slider')!;
-const faceScaleValue = document.querySelector<HTMLSpanElement>('#face-scale-value')!;
-const faceEyeSlider = document.querySelector<HTMLInputElement>('#face-eye-slider')!;
-const faceEyeValue = document.querySelector<HTMLSpanElement>('#face-eye-value')!;
+const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
+const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
+const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
+const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
+const pinCancelBtn = document.querySelector<HTMLButtonElement>('#pin-cancel-btn')!;
+const faceIntensitySlider = document.querySelector<HTMLInputElement>('#face-intensity-slider')!;
+const faceIntensityValue = document.querySelector<HTMLSpanElement>('#face-intensity-value')!;
+const mouthNarrowSlider = document.querySelector<HTMLInputElement>('#mouth-narrow-slider')!;
+const mouthNarrowValue = document.querySelector<HTMLSpanElement>('#mouth-narrow-value')!;
 const faceTestBlinkBtn = document.querySelector<HTMLButtonElement>('#face-test-blink-btn')!;
-const faceResetBtn = document.querySelector<HTMLButtonElement>('#face-reset-btn')!;
+const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
 
 const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
 const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
@@ -397,10 +398,10 @@ const faceTracker = new FaceTracker();
 const micTracker = new MicTracker();
 
 let activeRig: AvatarRig | null = null;
-let activeFaceOverlay: FaceOverlay | null = null;
-let activeMouthTalk: MouthTalkEffect | null = null;
-let faceBlinkEnabled = true;
-let mouthTalkEnabled = true;
+let activeFaceRig: ProceduralFaceRig | null = null;
+let faceRigEnabled = true;
+let activePinStep: 0 | 1 | 2 | 3 = 0;
+let collectedPins: Partial<{ leftEye: Vec3Tuple; rightEye: Vec3Tuple; mouth: Vec3Tuple }> = {};
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -459,6 +460,9 @@ function setBackgroundMode(mode: BackgroundMode): void {
 }
 
 function setPickMode(enabled: boolean): void {
+  if (enabled && activePinStep > 0) {
+    cancelPinFace();
+  }
   pickModeEnabled = enabled;
   pickModeBtn.classList.toggle('active', enabled);
   pickModeBtn.setAttribute('aria-pressed', String(enabled));
@@ -466,6 +470,76 @@ function setPickMode(enabled: boolean): void {
     if (!activeRig) return;
     activeRig.togglePart(meshName);
     syncRigUI();
+  });
+}
+
+function updateFaceSourcePill(source: FaceAnchors['source']): void {
+  if (source === 'saved') {
+    faceSourcePill.textContent = 'Pinned';
+  } else if (source === 'auto') {
+    faceSourcePill.textContent = 'Auto';
+  } else {
+    faceSourcePill.textContent = 'Default';
+  }
+}
+
+function cancelPinFace(): void {
+  activePinStep = 0;
+  collectedPins = {};
+  pinGuide.hidden = true;
+  pinFaceBtn.classList.remove('btn-active');
+  viewer.setPointPickTarget(null);
+  activeFaceRig?.clearPinMarkers();
+  activeRig?.setHeadAccessoriesHidden(false);
+}
+
+function startPinFace(): void {
+  if (!activeRig || !activeFaceRig) return;
+  if (activePinStep > 0) {
+    cancelPinFace();
+    return;
+  }
+
+  setPickMode(false);
+  activePinStep = 1;
+  collectedPins = {};
+  pinGuide.hidden = false;
+  pinStepText.textContent = '1/3 Click Left Eye';
+  pinFaceBtn.classList.add('btn-active');
+  activeRig.setHeadAccessoriesHidden(true);
+  activeRig.resetHeadRotation();
+
+  const headMesh = activeFaceRig.headMesh;
+  activeFaceRig.clearPinMarkers();
+
+  viewer.setPointPickTarget(headMesh, (worldPoint) => {
+    if (!activeFaceRig || !activeRig) return;
+    headMesh.updateMatrixWorld(true);
+    const localPt = headMesh.worldToLocal(worldPoint.clone());
+    const tuple: Vec3Tuple = { x: localPt.x, y: localPt.y, z: localPt.z };
+
+    if (activePinStep === 1) {
+      collectedPins.leftEye = tuple;
+      activeFaceRig.showPinMarkers(collectedPins);
+      activePinStep = 2;
+      pinStepText.textContent = '2/3 Click Right Eye';
+    } else if (activePinStep === 2) {
+      collectedPins.rightEye = tuple;
+      activeFaceRig.showPinMarkers(collectedPins);
+      activePinStep = 3;
+      pinStepText.textContent = '3/3 Click Mouth';
+    } else if (activePinStep === 3) {
+      collectedPins.mouth = tuple;
+      const saved = activeFaceRig.setPinnedAnchors(
+        collectedPins.leftEye!,
+        collectedPins.rightEye!,
+        collectedPins.mouth
+      );
+      updateFaceSourcePill(saved.source);
+      cancelPinFace();
+      activeFaceRig.triggerTestBlink();
+      setStatus('Face pins saved for this username.', 'ok');
+    }
   });
 }
 
@@ -558,34 +632,31 @@ viewer.setFrameCallback((dt) => {
   }
 
   if (activeRig) {
-    const targetYawDeg = faceState ? faceState.pose.yaw : manualYaw;
-    const targetPitchDeg = faceState ? faceState.pose.pitch : manualPitch;
-    const targetRollDeg = faceState ? faceState.pose.roll : manualRoll;
+    const pinning = activePinStep > 0;
+    const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : manualYaw;
+    const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : manualPitch;
+    const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
 
     activeRig.update(dt, {
       targetYawDeg,
       targetPitchDeg,
       targetRollDeg,
-      smoothing: smoothingRatio,
-      speakingLevel: micReading.speaking,
-      idleEnabled: true,
+      smoothing: pinning ? 0.2 : smoothingRatio,
+      speakingLevel: pinning ? 0 : micReading.speaking,
+      idleEnabled: !pinning,
     });
   }
 
-  if (activeFaceOverlay) {
-    activeFaceOverlay.update(dt, {
-      webcamActive: faceTracker.isActive(),
-      mirror: faceTracker.isMirror(),
-      blendshapes: faceState?.blendshapes ?? {},
-    });
-  }
-
-  if (activeMouthTalk) {
-    activeMouthTalk.update(
+  if (activeFaceRig) {
+    activeFaceRig.update(
       dt,
-      faceTracker.isActive(),
-      faceState?.blendshapes.jawOpen ?? 0,
-      micReading.speaking
+      {
+        webcamActive: faceTracker.isActive(),
+        mirror: faceTracker.isMirror(),
+        blendshapes: faceState?.blendshapes ?? {},
+        micSpeaking: micReading.speaking,
+      },
+      viewer.getRenderer()
     );
   }
 });
@@ -614,13 +685,10 @@ form.addEventListener('submit', async (event) => {
     setStatus('Building 3D scene...', 'loading');
     const result = await loadAvatarFromPayload(payload);
 
-    if (activeFaceOverlay) {
-      activeFaceOverlay.dispose();
-      activeFaceOverlay = null;
-    }
-    if (activeMouthTalk) {
-      activeMouthTalk.dispose();
-      activeMouthTalk = null;
+    cancelPinFace();
+    if (activeFaceRig) {
+      activeFaceRig.dispose();
+      activeFaceRig = null;
     }
 
     viewer.setAvatar(result.root);
@@ -628,33 +696,21 @@ form.addEventListener('submit', async (event) => {
     activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
 
     const headAnchor = result.rig.getHeadSurfaceAnchor();
-    const overlay = new FaceOverlay(
-      headAnchor,
-      result.rig.getPivotPosition(),
-      (hex) => {
-        faceColorInput.value = hex;
-      }
-    );
-    overlay.setEnabled(faceBlinkEnabled);
-    overlay.setPlacement({
-      yOffset: Number.parseFloat(faceYSlider.value),
-      zOffset: Number.parseFloat(faceZSlider.value),
-      scale: Number.parseFloat(faceScaleSlider.value),
-      eyeSpacing: Number.parseFloat(faceEyeSlider.value),
-    });
-    result.rig.headPivot.add(overlay.group);
-    result.rig.setOnRebuild(() => {
-      if (!activeRig || !activeFaceOverlay) return;
-      activeFaceOverlay.updateAnchor(
-        activeRig.getHeadSurfaceAnchor(),
-        activeRig.getPivotPosition()
+    if (headAnchor.headMesh) {
+      const faceRig = new ProceduralFaceRig(
+        headAnchor.headMesh,
+        result.user.name,
+        (anchors) => updateFaceSourcePill(anchors.source)
       );
-    });
-    activeFaceOverlay = overlay;
-
-    const mouthTalk = new MouthTalkEffect(headAnchor.headMesh, headAnchor);
-    mouthTalk.setEnabled(mouthTalkEnabled);
-    activeMouthTalk = mouthTalk;
+      faceRig.setEnabled(faceRigEnabled);
+      faceRig.setIntensity(Number.parseFloat(faceIntensitySlider.value));
+      faceRig.setRestNarrow(Number.parseFloat(mouthNarrowSlider.value));
+      activeFaceRig = faceRig;
+      updateFaceSourcePill(faceRig.getAnchors().source);
+      faceSection.hidden = false;
+    } else {
+      faceSection.hidden = true;
+    }
 
     setPickMode(false);
     neckSlider.value = '0.72';
@@ -663,7 +719,6 @@ form.addEventListener('submit', async (event) => {
     syncRigUI();
     syncManualTestState();
 
-    faceSection.hidden = false;
     rigSection.hidden = false;
 
     infoDisplayName.textContent = result.user.displayName;
@@ -800,61 +855,35 @@ micBounceSlider.addEventListener('input', () => {
 for (const btn of faceModeButtons) {
   btn.addEventListener('click', () => {
     const mode = btn.dataset.faceMode;
-    faceBlinkEnabled = mode === 'blink';
+    faceRigEnabled = mode === 'on';
     for (const b of faceModeButtons) {
       b.classList.toggle('active', b.dataset.faceMode === mode);
     }
-    activeFaceOverlay?.setEnabled(faceBlinkEnabled);
+    activeFaceRig?.setEnabled(faceRigEnabled);
   });
 }
 
-mouthTalkBtn.addEventListener('click', () => {
-  mouthTalkEnabled = !mouthTalkEnabled;
-  mouthTalkBtn.classList.toggle('active', mouthTalkEnabled);
-  mouthTalkBtn.setAttribute('aria-pressed', String(mouthTalkEnabled));
-  activeMouthTalk?.setEnabled(mouthTalkEnabled);
+pinFaceBtn.addEventListener('click', startPinFace);
+pinCancelBtn.addEventListener('click', cancelPinFace);
+
+faceIntensitySlider.addEventListener('input', () => {
+  const val = Number.parseFloat(faceIntensitySlider.value);
+  faceIntensityValue.textContent = `${Math.round(val * 100)}%`;
+  activeFaceRig?.setIntensity(val);
+});
+
+mouthNarrowSlider.addEventListener('input', () => {
+  const val = Number.parseFloat(mouthNarrowSlider.value);
+  mouthNarrowValue.textContent = `${Math.round(val * 100)}%`;
+  activeFaceRig?.setRestNarrow(val);
 });
 
 faceTestBlinkBtn.addEventListener('click', () => {
-  activeFaceOverlay?.triggerTestBlink();
+  activeFaceRig?.triggerTestBlink();
 });
 
-faceColorInput.addEventListener('input', () => {
-  activeFaceOverlay?.setSkinColor(faceColorInput.value, true);
-});
-
-faceColorAutoBtn.addEventListener('click', () => {
-  const sampled = activeFaceOverlay?.resyncAutoSkinColor();
-  if (sampled) {
-    faceColorInput.value = sampled;
-  }
-});
-
-function applyFacePlacementFromSliders(): void {
-  const yOffset = Number.parseFloat(faceYSlider.value);
-  const zOffset = Number.parseFloat(faceZSlider.value);
-  const scale = Number.parseFloat(faceScaleSlider.value);
-  const eyeSpacing = Number.parseFloat(faceEyeSlider.value);
-
-  faceYValue.textContent = yOffset.toFixed(3);
-  faceZValue.textContent = zOffset.toFixed(3);
-  faceScaleValue.textContent = `${Math.round(scale * 100)}%`;
-  faceEyeValue.textContent = `${Math.round(eyeSpacing * 100)}%`;
-
-  activeFaceOverlay?.setPlacement({ yOffset, zOffset, scale, eyeSpacing });
-}
-
-faceYSlider.addEventListener('input', applyFacePlacementFromSliders);
-faceZSlider.addEventListener('input', applyFacePlacementFromSliders);
-faceScaleSlider.addEventListener('input', applyFacePlacementFromSliders);
-faceEyeSlider.addEventListener('input', applyFacePlacementFromSliders);
-
-faceResetBtn.addEventListener('click', () => {
-  faceYSlider.value = '0';
-  faceZSlider.value = '0.025';
-  faceScaleSlider.value = '1.00';
-  faceEyeSlider.value = '1.00';
-  applyFacePlacementFromSliders();
+faceTestTalkBtn.addEventListener('click', () => {
+  activeFaceRig?.triggerTestTalk();
 });
 
 guideToggleBtn.addEventListener('click', () => {
@@ -932,8 +961,8 @@ window.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('beforeunload', () => {
-  activeMouthTalk?.dispose();
-  activeFaceOverlay?.dispose();
+  cancelPinFace();
+  activeFaceRig?.dispose();
   faceTracker.stop();
   micTracker.stop();
   viewer.dispose();

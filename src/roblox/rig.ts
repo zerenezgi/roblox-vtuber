@@ -130,6 +130,14 @@ export class AvatarRig {
     this.onRebuildCallback = cb;
   }
 
+  public setHeadAccessoriesHidden(hidden: boolean): void {
+    for (const entry of this.parts) {
+      if (entry.isHandle && this.getEffectivePart(entry) === 'head') {
+        entry.mesh.visible = !hidden;
+      }
+    }
+  }
+
   public getHeadSurfaceAnchor(): HeadSurfaceAnchor {
     const headEntries: IndexedPart[] = [];
     const primaryHeadEntries: IndexedPart[] = [];
