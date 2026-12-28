@@ -164,7 +164,7 @@ export function loadAvatarProfile(username: string): AvatarProfile | null {
     const partOverrides: Record<string, PartAssignment> = {};
     if (parsed.partOverrides && typeof parsed.partOverrides === 'object') {
       for (const [k, v] of Object.entries(parsed.partOverrides)) {
-        if (v === 'head' || v === 'body') {
+        if (v === 'head' || v === 'body' || v === 'leftArm' || v === 'rightArm') {
           partOverrides[k] = v;
         }
       }

@@ -27,7 +27,9 @@ import {
   type SyncStatePacket,
 } from './sync/syncClient';
 import { FaceTracker } from './tracking/faceTracker';
+import { ArmTracker } from './tracking/armTracker';
 import { MicTracker } from './tracking/micTracker';
+import type { PartAssignment } from './roblox/types';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) {
@@ -151,6 +153,9 @@ function runOverlayMode(): void {
           smoothing: latestFrame.smoothing,
           speakingLevel: latestFrame.speaking,
           idleEnabled: latestFrame.idleEnabled,
+          armTrackingEnabled: Boolean(latestFrame.armTracking),
+          targetLeftArm: latestFrame.armL,
+          targetRightArm: latestFrame.armR,
         });
       } else {
         activeRig.update(dt, {
@@ -268,6 +273,14 @@ function runControlMode(): void {
         <button id="preview-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
           Preview
         </button>
+      </div>
+
+      <div class="section-head">
+        <span class="slider-label">Arm Tracking</span>
+        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Arm tracking toggle">
+          <button class="seg-btn seg-btn-mini" type="button" data-arm-mode="on">On</button>
+          <button class="seg-btn seg-btn-mini active" type="button" data-arm-mode="off">Off</button>
+        </div>
       </div>
 
       <div class="slider-row">
@@ -628,7 +641,12 @@ function runControlMode(): void {
   const appSettings = loadAppSettings();
   const viewer = new AvatarViewer(viewport);
   const faceTracker = new FaceTracker();
+  const armTracker = new ArmTracker();
   const micTracker = new MicTracker();
+  const armModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-arm-mode]')
+  );
+  let armTrackingEnabled = false;
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
@@ -1143,8 +1161,10 @@ function runControlMode(): void {
 
     const parts = activeRig.getParts();
     const headCount = parts.filter((p) => p.part === 'head').length;
-    const bodyCount = parts.length - headCount;
-    partsSummary.textContent = `${headCount}H · ${bodyCount}B`;
+    const leftCount = parts.filter((p) => p.part === 'leftArm').length;
+    const rightCount = parts.filter((p) => p.part === 'rightArm').length;
+    const bodyCount = parts.length - headCount - leftCount - rightCount;
+    partsSummary.textContent = `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R`;
 
     viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
 
@@ -1158,20 +1178,32 @@ function runControlMode(): void {
       nameEl.title = `${part.name} (centerY: ${part.centerY})`;
       nameEl.textContent = part.isOverridden ? `${part.name} *` : part.name;
 
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'part-pill';
-      btn.dataset.part = part.part;
-      btn.textContent = part.part === 'head' ? 'Head' : 'Body';
-      btn.addEventListener('click', () => {
+      const select = document.createElement('select');
+      select.className = 'part-select';
+      select.dataset.part = part.part;
+      const options: Array<{ value: PartAssignment; label: string }> = [
+        { value: 'head', label: 'Head' },
+        { value: 'body', label: 'Body' },
+        { value: 'leftArm', label: 'Left Arm' },
+        { value: 'rightArm', label: 'Right Arm' },
+      ];
+      for (const optDef of options) {
+        const opt = document.createElement('option');
+        opt.value = optDef.value;
+        opt.textContent = optDef.label;
+        if (optDef.value === part.part) opt.selected = true;
+        select.appendChild(opt);
+      }
+      select.addEventListener('change', () => {
         if (!activeRig) return;
-        activeRig.togglePart(part.name);
+        const nextPart = select.value as PartAssignment;
+        activeRig.setPartOverride(part.name, nextPart);
         syncRigUI();
         persistCurrentAvatarProfileImmediate();
         pushSyncStateImmediate();
       });
 
-      row.append(nameEl, btn);
+      row.append(nameEl, select);
       partsList.appendChild(row);
     }
   }
@@ -1216,6 +1248,7 @@ function runControlMode(): void {
   smoothingValue.textContent = `${Math.round(smoothingRatio * 100)}%`;
 
   faceTracker.setMirror(appSettings.mirror);
+  armTracker.setMirror(appSettings.mirror);
   mirrorBtn.classList.toggle('active', appSettings.mirror);
   mirrorBtn.setAttribute('aria-pressed', String(appSettings.mirror));
   webcamVideo.classList.toggle('mirrored', appSettings.mirror);
@@ -1276,6 +1309,10 @@ function runControlMode(): void {
     }
 
     const pinning = activePinStep > 0;
+    const armState =
+      faceTracker.isActive() && armTrackingEnabled && armTracker.isReady() && !pinning
+        ? armTracker.processFrame(webcamVideo, webcamOverlay, previewVisible)
+        : null;
     const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : manualYaw;
     const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : manualPitch;
     const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
@@ -1291,6 +1328,9 @@ function runControlMode(): void {
         smoothing: effSmoothing,
         speakingLevel: effSpeaking,
         idleEnabled: effIdle,
+        armTrackingEnabled: armState !== null,
+        targetLeftArm: armState?.left,
+        targetRightArm: armState?.right,
       });
     }
 
@@ -1324,6 +1364,9 @@ function runControlMode(): void {
         blinkL: anim.blinkL,
         blinkR: anim.blinkR,
         mouthOpen: anim.mouthOpen,
+        armTracking: armState !== null,
+        armL: armState?.left ?? { x: 0, z: 0 },
+        armR: armState?.right ?? { x: 0, z: 0 },
       });
     }
   });
@@ -1448,6 +1491,7 @@ function runControlMode(): void {
 
     if (faceTracker.isActive()) {
       faceTracker.stop();
+      armTracker.setEnabled(false);
       webcamBtn.textContent = 'Start Webcam';
       webcamBtn.classList.remove('btn-active');
       calibrateBtn.disabled = true;
@@ -1464,13 +1508,30 @@ function runControlMode(): void {
       await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
         setStatus(msg, 'loading');
       });
+      if (armTrackingEnabled) {
+        try {
+          await armTracker.enable((msg) => setStatus(msg, 'loading'));
+        } catch (armErr) {
+          console.warn('[arm-tracker] Failed to initialize Pose Landmarker:', armErr);
+          armTrackingEnabled = false;
+          for (const b of armModeButtons) {
+            b.classList.toggle('active', b.dataset.armMode === 'off');
+          }
+          setStatus('Webcam active, but Pose model failed to load.', 'error');
+        }
+      }
       webcamBtn.textContent = 'Stop Webcam';
       webcamBtn.classList.add('btn-active');
       calibrateBtn.disabled = false;
       syncPreviewVisibility();
       syncManualTestState();
       updateTrackingStatusBadge(0, faceTracker.getState().delegate);
-      setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
+      setStatus(
+        armTrackingEnabled
+          ? 'Webcam and arm tracking active. Click Calibrate to set neutral pose.'
+          : 'Webcam tracking active. Look straight and click Calibrate if needed.',
+        'ok'
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start webcam.';
       setStatus(message, 'error');
@@ -1485,18 +1546,65 @@ function runControlMode(): void {
 
   calibrateBtn.addEventListener('click', () => {
     faceTracker.calibrate();
-    setStatus('Neutral head pose calibrated.', 'ok');
+    if (armTrackingEnabled && armTracker.isEnabled()) {
+      armTracker.calibrate();
+    }
+    setStatus(
+      armTrackingEnabled
+        ? 'Neutral head and arm pose calibrated.'
+        : 'Neutral head pose calibrated.',
+      'ok'
+    );
   });
 
   mirrorBtn.addEventListener('click', () => {
     const next = !faceTracker.isMirror();
     faceTracker.setMirror(next);
+    armTracker.setMirror(next);
     mirrorBtn.classList.toggle('active', next);
     mirrorBtn.setAttribute('aria-pressed', String(next));
     webcamVideo.classList.toggle('mirrored', next);
     appSettings.mirror = next;
     saveAppSettings(appSettings);
   });
+
+  for (const btn of armModeButtons) {
+    btn.addEventListener('click', async () => {
+      const next = btn.dataset.armMode === 'on';
+      if (next === armTrackingEnabled && (!next || !faceTracker.isActive() || armTracker.isReady())) {
+        return;
+      }
+
+      armTrackingEnabled = next;
+      for (const b of armModeButtons) {
+        b.classList.toggle('active', b.dataset.armMode === (next ? 'on' : 'off'));
+      }
+
+      if (!next) {
+        armTracker.setEnabled(false);
+        setStatus('Arm tracking off — arms returning to rest pose.', 'ok');
+        return;
+      }
+
+      if (!faceTracker.isActive()) {
+        setStatus('Arm tracking enabled — start webcam to track arms.', 'ok');
+        return;
+      }
+
+      try {
+        await armTracker.enable((msg) => setStatus(msg, 'loading'));
+        setStatus('Arm tracking active (Pose Lite). Click Calibrate to set neutral arms.', 'ok');
+      } catch (err) {
+        armTrackingEnabled = false;
+        armTracker.setEnabled(false);
+        for (const b of armModeButtons) {
+          b.classList.toggle('active', b.dataset.armMode === 'off');
+        }
+        const message = err instanceof Error ? err.message : 'Failed to load Pose Landmarker.';
+        setStatus(message, 'error');
+      }
+    });
+  }
 
   function setPreviewEnabled(enabled: boolean): void {
     previewEnabled = enabled;
@@ -1833,6 +1941,7 @@ function runControlMode(): void {
     cancelPinFace();
     controlSync.dispose();
     activeFaceRig?.dispose();
+    armTracker.dispose();
     faceTracker.stop();
     micTracker.stop();
     viewer.dispose();

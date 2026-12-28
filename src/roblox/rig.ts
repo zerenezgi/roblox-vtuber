@@ -1,6 +1,11 @@
 import * as THREE from 'three';
 import type { PartAssignment, RigPartInfo } from './types';
 
+export interface ArmAnglesDeg {
+  x: number;
+  z: number;
+}
+
 export interface RigMotionInput {
   targetYawDeg: number;
   targetPitchDeg: number;
@@ -8,6 +13,9 @@ export interface RigMotionInput {
   smoothing: number;
   speakingLevel: number;
   idleEnabled: boolean;
+  armTrackingEnabled?: boolean;
+  targetLeftArm?: ArmAnglesDeg;
+  targetRightArm?: ArmAnglesDeg;
 }
 
 export interface HeadSurfaceAnchor {
@@ -48,11 +56,14 @@ export class AvatarRig {
 
   private readonly parts: IndexedPart[] = [];
   private readonly partByName = new Map<string, IndexedPart>();
+  private readonly autoParts = new Map<string, PartAssignment>();
   private readonly overrides = new Map<string, PartAssignment>();
   private readonly totalHeight: number;
 
   private neckRatio: number;
   private currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
+  private currentLeftArm: ArmAnglesDeg = { x: 0, z: 0 };
+  private currentRightArm: ArmAnglesDeg = { x: 0, z: 0 };
   private elapsedTime = 0;
   private speechPhase = 0;
   private hasLeftArm = false;
@@ -219,7 +230,8 @@ export class AvatarRig {
     const entry = this.partByName.get(name);
     if (!entry) return null;
     const current = this.getEffectivePart(entry);
-    const next: PartAssignment = current === 'head' ? 'body' : 'head';
+    const order: PartAssignment[] = ['head', 'body', 'leftArm', 'rightArm'];
+    const next = order[(order.indexOf(current) + 1) % order.length];
     this.setPartOverride(name, next);
     return next;
   }
@@ -239,8 +251,15 @@ export class AvatarRig {
 
   public setOverrides(overrides: Record<string, PartAssignment>): void {
     this.overrides.clear();
+    this.recomputeAutoParts();
     for (const [name, part] of Object.entries(overrides)) {
-      if ((part === 'head' || part === 'body') && this.partByName.has(name)) {
+      if (
+        (part === 'head' ||
+          part === 'body' ||
+          part === 'leftArm' ||
+          part === 'rightArm') &&
+        this.partByName.has(name)
+      ) {
         const entry = this.partByName.get(name)!;
         if (part !== this.computeAutoPart(entry)) {
           this.overrides.set(name, part);
@@ -269,12 +288,12 @@ export class AvatarRig {
 
   public setHeadRotationDeg(yaw: number, pitch: number, roll: number): void {
     this.currentPoseDeg = { yaw, pitch, roll };
-    this.applyRigTransforms(0, 0, 1, 1, 0, 0, 0, 0, 0);
+    this.applyRigTransforms(0, 0, 1, 1, 0, 0);
   }
 
   public resetHeadRotation(): void {
     this.currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
-    this.applyRigTransforms(0, 0, 1, 1, 0, 0, 0, 0, 0);
+    this.applyRigTransforms(0, 0, 1, 1, 0, 0);
   }
 
   public update(dt: number, input: RigMotionInput): void {
@@ -291,15 +310,34 @@ export class AvatarRig {
       (input.targetPitchDeg - this.currentPoseDeg.pitch) * alpha;
     this.currentPoseDeg.roll += (input.targetRollDeg - this.currentPoseDeg.roll) * alpha;
 
-    // Subtle idle breathing
-    let breath = 0;
-    let breathLag = 0;
+    // Smoothly damp arm rotations toward live pose target or back to neutral (0, 0)
+    const armTargetL =
+      input.armTrackingEnabled && input.targetLeftArm
+        ? input.targetLeftArm
+        : { x: 0, z: 0 };
+    const armTargetR =
+      input.armTrackingEnabled && input.targetRightArm
+        ? input.targetRightArm
+        : { x: 0, z: 0 };
+    const armLambda = THREE.MathUtils.lerp(18, 6.5, smoothing / 0.85);
+    const armAlpha = 1 - Math.exp(-armLambda * clampedDt);
+
+    this.currentLeftArm.x += (armTargetL.x - this.currentLeftArm.x) * armAlpha;
+    this.currentLeftArm.z += (armTargetL.z - this.currentLeftArm.z) * armAlpha;
+    this.currentRightArm.x += (armTargetR.x - this.currentRightArm.x) * armAlpha;
+    this.currentRightArm.z += (armTargetR.z - this.currentRightArm.z) * armAlpha;
+
+    if (Math.abs(this.currentLeftArm.x) < 0.05) this.currentLeftArm.x = 0;
+    if (Math.abs(this.currentLeftArm.z) < 0.05) this.currentLeftArm.z = 0;
+    if (Math.abs(this.currentRightArm.x) < 0.05) this.currentRightArm.x = 0;
+    if (Math.abs(this.currentRightArm.z) < 0.05) this.currentRightArm.z = 0;
+
+    // Subtle idle breathing (arms stay at resting emote pose unless Arm Tracking is enabled)
     let breathY = 0;
     let breathPitch = 0;
     let breathScaleY = 1;
     if (input.idleEnabled) {
-      breath = Math.sin(this.elapsedTime * 1.75);
-      breathLag = Math.sin(this.elapsedTime * 1.75 - 0.5);
+      const breath = Math.sin(this.elapsedTime * 1.75);
       breathY = breath * 0.018;
       breathPitch = breath * 0.65;
       breathScaleY = 1 + breath * 0.007;
@@ -310,10 +348,9 @@ export class AvatarRig {
     let bounceY = 0;
     let stretchY = 1;
     let speechPitch = 0;
-    let pulse = 0;
     if (speaking > 0.001) {
       this.speechPhase += clampedDt * (10 + speaking * 8);
-      pulse = 0.65 + 0.35 * Math.sin(this.speechPhase);
+      const pulse = 0.65 + 0.35 * Math.sin(this.speechPhase);
       bounceY = speaking * pulse * 0.085;
       stretchY = 1 + speaking * pulse * 0.032;
       speechPitch = -speaking * 2.2;
@@ -327,10 +364,7 @@ export class AvatarRig {
       breathScaleY,
       stretchY,
       breathPitch,
-      speechPitch,
-      breath,
-      breathLag,
-      speaking * pulse
+      speechPitch
     );
   }
 
@@ -340,10 +374,7 @@ export class AvatarRig {
     breathScaleY: number,
     stretchY: number,
     breathPitch: number,
-    speechPitch: number,
-    breath: number,
-    breathLag: number,
-    speechPulse: number
+    speechPitch: number
   ): void {
     const totalYaw = this.currentPoseDeg.yaw;
     const totalPitch = this.currentPoseDeg.pitch + breathPitch + speechPitch;
@@ -368,28 +399,26 @@ export class AvatarRig {
       'YXZ'
     );
 
-    // Subtle organic arm sway for separated R6 arms
-    if (this.hasLeftArm && this.hasRightArm) {
-      const armBreathZ = breath * 1.6;
-      const armBreathX = breathLag * 1.1;
-      const armSpeechZ = speechPulse * 3.2;
-      const armSpeechX = -speechPulse * 4.2;
-      const armYawCounter = totalYaw * 0.06;
-      const armRollFollow = totalRoll * 0.05;
-
+    if (this.hasLeftArm) {
       this.leftArmPivot.rotation.set(
-        THREE.MathUtils.degToRad(armBreathX + armSpeechX - armYawCounter),
+        THREE.MathUtils.degToRad(-this.currentLeftArm.x),
         0,
-        THREE.MathUtils.degToRad(-(armBreathZ + armSpeechZ) + armRollFollow),
+        THREE.MathUtils.degToRad(-this.currentLeftArm.z),
         'YXZ'
       );
+    } else {
+      this.leftArmPivot.rotation.set(0, 0, 0, 'YXZ');
+    }
 
+    if (this.hasRightArm) {
       this.rightArmPivot.rotation.set(
-        THREE.MathUtils.degToRad(armBreathX + armSpeechX + armYawCounter),
+        THREE.MathUtils.degToRad(-this.currentRightArm.x),
         0,
-        THREE.MathUtils.degToRad(armBreathZ + armSpeechZ + armRollFollow),
+        THREE.MathUtils.degToRad(this.currentRightArm.z),
         'YXZ'
       );
+    } else {
+      this.rightArmPivot.rotation.set(0, 0, 0, 'YXZ');
     }
 
     this.root.position.y = breathY + bounceY;
@@ -399,60 +428,175 @@ export class AvatarRig {
     this.root.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
   }
 
+  private recomputeAutoParts(): { torsoCenterX: number; torsoHalfW: number } {
+    const H = this.totalHeight;
+    const neckY = this.getNeckY();
+    this.autoParts.clear();
+
+    // Primary head: non-Handle part above neck closest to X = 0
+    let primaryHead: IndexedPart | null = null;
+    let bestHeadDist = Infinity;
+    for (const entry of this.parts) {
+      if (entry.isHandle || entry.centerY < neckY) continue;
+      const dx = Math.abs(entry.centerX);
+      if (dx < bestHeadDist) {
+        bestHeadDist = dx;
+        primaryHead = entry;
+      }
+    }
+
+    // Central torso parts: non-Handle parts in torso band near X = 0
+    const torsoEntries: IndexedPart[] = [];
+    for (const entry of this.parts) {
+      if (entry.isHandle) continue;
+      if (entry.centerY < 0.35 * H || entry.centerY >= neckY) continue;
+      if (Math.abs(entry.centerX) < 0.14 * H) {
+        torsoEntries.push(entry);
+      }
+    }
+
+    let torsoCenterX = 0;
+    let torsoHalfW = 0.15 * H;
+    if (torsoEntries.length > 0) {
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let sumX = 0;
+      for (const t of torsoEntries) {
+        if (t.minX < minX) minX = t.minX;
+        if (t.maxX > maxX) maxX = t.maxX;
+        sumX += t.centerX;
+      }
+      torsoCenterX = sumX / torsoEntries.length;
+      torsoHalfW = THREE.MathUtils.clamp((maxX - minX) * 0.5, 0.12 * H, 0.22 * H);
+    }
+
+    for (const entry of this.parts) {
+      // 1. Legs / lower body always stay on body
+      if (entry.centerY < 0.33 * H) {
+        this.autoParts.set(entry.name, 'body');
+        continue;
+      }
+
+      // 2. Above neck line: detect raised R15 emote arms vs head/hair/hats
+      if (entry.centerY >= neckY) {
+        const dx = entry.centerX - torsoCenterX;
+        const doesNotStraddle =
+          entry.maxX < torsoCenterX - torsoHalfW * 0.25 ||
+          entry.minX > torsoCenterX + torsoHalfW * 0.25;
+        if (
+          !entry.isHandle &&
+          entry !== primaryHead &&
+          Math.abs(dx) > torsoHalfW * 0.72 &&
+          doesNotStraddle
+        ) {
+          this.autoParts.set(entry.name, dx < 0 ? 'leftArm' : 'rightArm');
+        } else {
+          this.autoParts.set(entry.name, 'head');
+        }
+        continue;
+      }
+
+      // 3. Mid/upper body: group left/right R6 or R15 arm parts and small sleeve accessories
+      const dx = entry.centerX - torsoCenterX;
+      if (!entry.isHandle) {
+        if (dx < -torsoHalfW * 0.72 && entry.maxX <= torsoCenterX + torsoHalfW * 0.15) {
+          this.autoParts.set(entry.name, 'leftArm');
+        } else if (dx > torsoHalfW * 0.72 && entry.minX >= torsoCenterX - torsoHalfW * 0.15) {
+          this.autoParts.set(entry.name, 'rightArm');
+        } else {
+          this.autoParts.set(entry.name, 'body');
+        }
+      } else {
+        const isSmallArmAcc = entry.width < torsoHalfW * 1.4 && entry.height < H * 0.42;
+        if (isSmallArmAcc && entry.maxX < torsoCenterX - torsoHalfW * 0.6) {
+          this.autoParts.set(entry.name, 'leftArm');
+        } else if (isSmallArmAcc && entry.minX > torsoCenterX + torsoHalfW * 0.6) {
+          this.autoParts.set(entry.name, 'rightArm');
+        } else {
+          this.autoParts.set(entry.name, 'body');
+        }
+      }
+    }
+
+    return { torsoCenterX, torsoHalfW };
+  }
+
   private computeAutoPart(entry: IndexedPart): PartAssignment {
-    return entry.centerY >= this.getNeckY() ? 'head' : 'body';
+    return this.autoParts.get(entry.name) ?? (entry.centerY >= this.getNeckY() ? 'head' : 'body');
   }
 
   private getEffectivePart(entry: IndexedPart): PartAssignment {
     return this.overrides.get(entry.name) ?? this.computeAutoPart(entry);
   }
 
-  private detectR6Arms(bodyEntries: IndexedPart[]): {
-    left: IndexedPart | null;
-    right: IndexedPart | null;
-  } {
-    const h = this.totalHeight;
-    const leftCandidates: IndexedPart[] = [];
-    const rightCandidates: IndexedPart[] = [];
+  private attachArmGroup(
+    entries: IndexedPart[],
+    pivot: THREE.Group,
+    side: 'left' | 'right',
+    torsoCenterX: number,
+    neckY: number
+  ): boolean {
+    if (entries.length === 0) {
+      pivot.position.set(0, 0, 0);
+      return false;
+    }
 
-    for (const entry of bodyEntries) {
-      if (entry.isHandle) continue;
-      if (entry.centerY < h * 0.36 || entry.centerY > h * 0.72) continue;
-      if (entry.minY < h * 0.18) continue;
-      if (Math.abs(entry.centerX) < h * 0.14) continue;
-      if (entry.width >= h * 0.4) continue;
+    let minY = Infinity;
+    let maxY = -Infinity;
+    let upperArm = entries[0];
+    let closestX = Math.abs(entries[0].centerX - torsoCenterX);
 
-      if (entry.centerX < 0) {
-        leftCandidates.push(entry);
-      } else {
-        rightCandidates.push(entry);
+    for (const entry of entries) {
+      if (entry.minY < minY) minY = entry.minY;
+      if (entry.maxY > maxY) maxY = entry.maxY;
+      const distX = Math.abs(entry.centerX - torsoCenterX);
+      if (distX < closestX) {
+        closestX = distX;
+        upperArm = entry;
       }
     }
 
-    // Only pivot when there is exactly one clean arm mesh per side (skips R15/merged UGC safely)
-    if (leftCandidates.length === 1 && rightCandidates.length === 1) {
-      const left = leftCandidates[0];
-      const right = rightCandidates[0];
-      if (Math.abs(left.centerY - right.centerY) < h * 0.2) {
-        return { left, right };
-      }
-    }
+    const H = this.totalHeight;
+    const armSpanY = maxY - minY;
+    const shoulderRefY = neckY - 0.06 * H;
+    const pivotY =
+      armSpanY < 0.1 * H
+        ? maxY
+        : THREE.MathUtils.clamp(shoulderRefY, minY + 0.04 * H, maxY - 0.04 * H);
 
-    return { left: null, right: null };
+    const inset = Math.min(upperArm.width * 0.18, 0.22);
+    const pivotX = side === 'left' ? upperArm.maxX - inset : upperArm.minX + inset;
+    const pivotZ = upperArm.centerZ;
+
+    pivot.position.set(pivotX, pivotY, pivotZ);
+    for (const entry of entries) {
+      pivot.add(entry.mesh);
+      entry.mesh.position.set(-pivotX, -pivotY, -pivotZ);
+    }
+    return true;
   }
 
   private rebuildSegmentation(): void {
     const neckY = this.getNeckY();
+    const { torsoCenterX } = this.recomputeAutoParts();
+
     const headEntries: IndexedPart[] = [];
     const primaryHeadEntries: IndexedPart[] = [];
     const bodyEntries: IndexedPart[] = [];
+    const leftArmEntries: IndexedPart[] = [];
+    const rightArmEntries: IndexedPart[] = [];
 
     for (const entry of this.parts) {
-      if (this.getEffectivePart(entry) === 'head') {
+      const part = this.getEffectivePart(entry);
+      if (part === 'head') {
         headEntries.push(entry);
         if (!entry.isHandle) {
           primaryHeadEntries.push(entry);
         }
+      } else if (part === 'leftArm') {
+        leftArmEntries.push(entry);
+      } else if (part === 'rightArm') {
+        rightArmEntries.push(entry);
       } else {
         bodyEntries.push(entry);
       }
@@ -474,6 +618,8 @@ export class AvatarRig {
 
     const prevRootRot = this.root.rotation.clone();
     const prevHeadRot = this.headPivot.rotation.clone();
+    const prevLeftArmRot = this.leftArmPivot.rotation.clone();
+    const prevRightArmRot = this.rightArmPivot.rotation.clone();
 
     this.root.rotation.set(0, 0, 0, 'YXZ');
     this.headPivot.rotation.set(0, 0, 0, 'YXZ');
@@ -486,33 +632,30 @@ export class AvatarRig {
       entry.mesh.position.set(-pivotX, -neckY, -pivotZ);
     }
 
-    const { left: leftArm, right: rightArm } = this.detectR6Arms(bodyEntries);
-    this.hasLeftArm = leftArm !== null;
-    this.hasRightArm = rightArm !== null;
+    this.hasLeftArm = this.attachArmGroup(
+      leftArmEntries,
+      this.leftArmPivot,
+      'left',
+      torsoCenterX,
+      neckY
+    );
+    this.hasRightArm = this.attachArmGroup(
+      rightArmEntries,
+      this.rightArmPivot,
+      'right',
+      torsoCenterX,
+      neckY
+    );
 
     for (const entry of bodyEntries) {
-      if (entry === leftArm) {
-        const shoulderX = entry.maxX - entry.width * 0.22;
-        const shoulderY = entry.maxY - entry.height * 0.14;
-        const shoulderZ = entry.centerZ;
-        this.leftArmPivot.position.set(shoulderX, shoulderY, shoulderZ);
-        this.leftArmPivot.add(entry.mesh);
-        entry.mesh.position.set(-shoulderX, -shoulderY, -shoulderZ);
-      } else if (entry === rightArm) {
-        const shoulderX = entry.minX + entry.width * 0.22;
-        const shoulderY = entry.maxY - entry.height * 0.14;
-        const shoulderZ = entry.centerZ;
-        this.rightArmPivot.position.set(shoulderX, shoulderY, shoulderZ);
-        this.rightArmPivot.add(entry.mesh);
-        entry.mesh.position.set(-shoulderX, -shoulderY, -shoulderZ);
-      } else {
-        this.bodyGroup.add(entry.mesh);
-        entry.mesh.position.set(0, 0, 0);
-      }
+      this.bodyGroup.add(entry.mesh);
+      entry.mesh.position.set(0, 0, 0);
     }
 
     this.root.rotation.copy(prevRootRot);
     this.headPivot.rotation.copy(prevHeadRot);
+    this.leftArmPivot.rotation.copy(prevLeftArmRot);
+    this.rightArmPivot.rotation.copy(prevRightArmRot);
     this.root.updateMatrixWorld(true);
     this.onRebuildCallback?.();
   }

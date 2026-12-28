@@ -471,6 +471,47 @@ body.overlay-mode .viewport[data-bg='transparent'] {
   background: rgba(59, 130, 246, 0.2);
 }
 
+.part-select {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--muted);
+  cursor: pointer;
+  outline: none;
+}
+
+.part-select:hover {
+  background: var(--surface-hover);
+}
+
+.part-select[data-part='head'] {
+  color: #dbeafe;
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.part-select[data-part='leftArm'] {
+  color: #bae6fd;
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.14);
+}
+
+.part-select[data-part='rightArm'] {
+  color: #bbf7d0;
+  border-color: rgba(52, 211, 153, 0.55);
+  background: rgba(52, 211, 153, 0.14);
+}
+
+.part-select option {
+  background: #18191e;
+  color: var(--text);
+}
+
 .part-pill:hover {
   filter: brightness(1.12);
 }
