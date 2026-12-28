@@ -138,6 +138,8 @@ export class AvatarViewer {
   private pointerDownPos = { x: 0, y: 0 };
 
   private avatarRoot: THREE.Group | null = null;
+  private onFrameCallback: ((dt: number) => void) | null = null;
+  private lastFrameTimeMs = performance.now();
   private defaultCameraPos = new THREE.Vector3(0, 3.6, 8.5);
   private defaultTarget = new THREE.Vector3(0, 2.7, 0);
   private animationFrameId = 0;
@@ -260,6 +262,10 @@ export class AvatarViewer {
     this.renderer.domElement.style.cursor = enabled ? 'crosshair' : '';
   }
 
+  public setFrameCallback(cb: ((dt: number) => void) | null): void {
+    this.onFrameCallback = cb;
+  }
+
   public setAvatar(root: THREE.Group): void {
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
@@ -359,6 +365,10 @@ export class AvatarViewer {
   private animate = (): void => {
     if (this.disposed) return;
     this.animationFrameId = window.requestAnimationFrame(this.animate);
+    const now = performance.now();
+    const dt = Math.min((now - this.lastFrameTimeMs) / 1000, 0.1);
+    this.lastFrameTimeMs = now;
+    this.onFrameCallback?.(dt);
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
   };

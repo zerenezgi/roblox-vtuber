@@ -7,6 +7,8 @@ import {
   type BackgroundMode,
   type LightingPreset,
 } from './scene/viewer';
+import { FaceTracker } from './tracking/faceTracker';
+import { MicTracker } from './tracking/micTracker';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) {
@@ -19,6 +21,12 @@ app.innerHTML = `
   <button id="show-panel-btn" class="floating-toggle" type="button" hidden aria-label="Show control panel">
     Panel <span class="kbd">H</span>
   </button>
+
+  <div id="webcam-preview" class="preview-card" hidden>
+    <video id="webcam-video" class="preview-video mirrored" autoplay playsinline muted></video>
+    <canvas id="webcam-overlay" class="preview-overlay" width="208" height="156"></canvas>
+    <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview">×</button>
+  </div>
 
   <aside id="control-panel" class="panel">
     <header class="panel-header">
@@ -63,6 +71,67 @@ app.innerHTML = `
       </div>
     </section>
 
+    <section id="tracking-section" class="section">
+      <div class="section-head">
+        <span class="label">Tracking</span>
+        <span id="tracking-status" class="summary-pill mono">Idle</span>
+      </div>
+
+      <div class="btn-grid-2">
+        <button id="webcam-btn" class="btn btn-secondary btn-compact" type="button">
+          Start Webcam
+        </button>
+        <button id="calibrate-btn" class="btn btn-secondary btn-compact" type="button" disabled>
+          Calibrate
+        </button>
+      </div>
+
+      <div class="btn-grid-2">
+        <button id="mirror-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+          Mirror
+        </button>
+        <button id="preview-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+          Preview
+        </button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="smoothing-slider">Smoothing</label>
+          <span id="smoothing-value" class="mono">40%</span>
+        </div>
+        <input id="smoothing-slider" class="slider" type="range" min="0" max="85" step="5" value="40" />
+      </div>
+
+      <div class="sub-divider"></div>
+
+      <div class="mic-row">
+        <button id="mic-btn" class="btn btn-secondary btn-compact mic-btn" type="button">
+          Start Mic
+        </button>
+        <div class="meter-track" title="Microphone level">
+          <div id="mic-meter-fill" class="meter-fill"></div>
+          <div id="mic-threshold-mark" class="meter-threshold" style="left: 4%;"></div>
+        </div>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="mic-threshold-slider">Threshold</label>
+          <span id="mic-threshold-value" class="mono">4%</span>
+        </div>
+        <input id="mic-threshold-slider" class="slider" type="range" min="1" max="25" step="1" value="4" />
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="mic-bounce-slider">Bounce</label>
+          <span id="mic-bounce-value" class="mono">100%</span>
+        </div>
+        <input id="mic-bounce-slider" class="slider" type="range" min="0" max="200" step="10" value="100" />
+      </div>
+    </section>
+
     <section id="rig-section" class="section" hidden>
       <div class="section-head">
         <span class="label">Segmentation</span>
@@ -103,34 +172,40 @@ app.innerHTML = `
           <div id="parts-list" class="parts-list"></div>
         </div>
       </details>
-    </section>
 
-    <section id="head-test-section" class="section" hidden>
-      <div class="section-head">
-        <span class="label">Test Head Rotation</span>
-        <button id="reset-head-btn" class="mini-btn" type="button">Reset</button>
-      </div>
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="yaw-slider">Yaw</label>
-          <span id="yaw-value" class="mono">0°</span>
+      <details id="head-test-details" class="collapsible">
+        <summary class="collapsible-summary">
+          <span>Test Head Rotation</span>
+          <span id="head-test-pill" class="summary-pill mono">Manual</span>
+        </summary>
+        <div class="collapsible-body">
+          <p id="test-paused-note" class="subtle-note" hidden>
+            Webcam active — manual sliders paused.
+          </p>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="yaw-slider">Yaw</label>
+              <span id="yaw-value" class="mono">0°</span>
+            </div>
+            <input id="yaw-slider" class="slider" type="range" min="-45" max="45" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="pitch-slider">Pitch</label>
+              <span id="pitch-value" class="mono">0°</span>
+            </div>
+            <input id="pitch-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="roll-slider">Roll</label>
+              <span id="roll-value" class="mono">0°</span>
+            </div>
+            <input id="roll-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+          </div>
+          <button id="reset-head-btn" class="mini-btn" type="button">Reset Rotation</button>
         </div>
-        <input id="yaw-slider" class="slider" type="range" min="-45" max="45" step="1" value="0" />
-      </div>
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="pitch-slider">Pitch</label>
-          <span id="pitch-value" class="mono">0°</span>
-        </div>
-        <input id="pitch-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
-      </div>
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="roll-slider">Roll</label>
-          <span id="roll-value" class="mono">0°</span>
-        </div>
-        <input id="roll-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
-      </div>
+      </details>
     </section>
 
     <section class="section">
@@ -189,6 +264,26 @@ const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
 const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
 const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
 
+const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
+const webcamVideo = document.querySelector<HTMLVideoElement>('#webcam-video')!;
+const webcamOverlay = document.querySelector<HTMLCanvasElement>('#webcam-overlay')!;
+const previewCloseBtn = document.querySelector<HTMLButtonElement>('#preview-close-btn')!;
+
+const trackingStatus = document.querySelector<HTMLSpanElement>('#tracking-status')!;
+const webcamBtn = document.querySelector<HTMLButtonElement>('#webcam-btn')!;
+const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
+const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
+const previewBtn = document.querySelector<HTMLButtonElement>('#preview-btn')!;
+const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
+const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
+const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
+const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
+const micThresholdMark = document.querySelector<HTMLDivElement>('#mic-threshold-mark')!;
+const micThresholdSlider = document.querySelector<HTMLInputElement>('#mic-threshold-slider')!;
+const micThresholdValue = document.querySelector<HTMLSpanElement>('#mic-threshold-value')!;
+const micBounceSlider = document.querySelector<HTMLInputElement>('#mic-bounce-slider')!;
+const micBounceValue = document.querySelector<HTMLSpanElement>('#mic-bounce-value')!;
+
 const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
 const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
 const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
@@ -198,7 +293,8 @@ const pickModeBtn = document.querySelector<HTMLButtonElement>('#pick-mode-btn')!
 const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
 const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
 
-const headTestSection = document.querySelector<HTMLElement>('#head-test-section')!;
+const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
+const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
 const resetHeadBtn = document.querySelector<HTMLButtonElement>('#reset-head-btn')!;
 const yawSlider = document.querySelector<HTMLInputElement>('#yaw-slider')!;
 const yawValue = document.querySelector<HTMLSpanElement>('#yaw-value')!;
@@ -218,28 +314,65 @@ const bgButtons = Array.from(
 );
 
 const viewer = new AvatarViewer(viewport);
+const faceTracker = new FaceTracker();
+const micTracker = new MicTracker();
 
 let activeRig: AvatarRig | null = null;
 let activeGuideRadius = 0.85;
+let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
+let previewEnabled = true;
 let pickModeEnabled = false;
 let isLoading = false;
+let isStartingWebcam = false;
+let lastStatusUpdateMs = 0;
+
+let manualYaw = 0;
+let manualPitch = 0;
+let manualRoll = 0;
+let smoothingRatio = 0.4;
 
 function setStatus(message: string, variant: 'idle' | 'loading' | 'ok' | 'error'): void {
   statusText.textContent = message;
   statusText.dataset.variant = variant;
 }
 
+function isPreviewVisibleNow(): boolean {
+  return (
+    faceTracker.isActive() &&
+    previewEnabled &&
+    backgroundMode === 'dark' &&
+    !panel.hidden
+  );
+}
+
+function syncPreviewVisibility(): void {
+  webcamPreview.hidden = !isPreviewVisibleNow();
+}
+
+function syncManualTestState(): void {
+  const camActive = faceTracker.isActive();
+  yawSlider.disabled = camActive;
+  pitchSlider.disabled = camActive;
+  rollSlider.disabled = camActive;
+  resetHeadBtn.disabled = camActive;
+  testPausedNote.hidden = !camActive;
+  headTestPill.textContent = camActive ? 'Paused' : 'Manual';
+}
+
 function setPanelVisible(visible: boolean): void {
   panel.hidden = !visible;
   showPanelBtn.hidden = visible;
+  syncPreviewVisibility();
 }
 
 function setBackgroundMode(mode: BackgroundMode): void {
+  backgroundMode = mode;
   viewer.setBackground(mode);
   for (const btn of bgButtons) {
     btn.classList.toggle('active', btn.dataset.bgMode === mode);
   }
+  syncPreviewVisibility();
 }
 
 function setPickMode(enabled: boolean): void {
@@ -289,22 +422,73 @@ function syncRigUI(): void {
   }
 }
 
-function applyHeadRotationFromSliders(): void {
-  const yaw = Number.parseFloat(yawSlider.value);
-  const pitch = Number.parseFloat(pitchSlider.value);
-  const roll = Number.parseFloat(rollSlider.value);
-  yawValue.textContent = `${yaw}°`;
-  pitchValue.textContent = `${pitch}°`;
-  rollValue.textContent = `${roll}°`;
-  activeRig?.setHeadRotationDeg(yaw, pitch, roll);
+function updateManualLabels(): void {
+  manualYaw = Number.parseFloat(yawSlider.value);
+  manualPitch = Number.parseFloat(pitchSlider.value);
+  manualRoll = Number.parseFloat(rollSlider.value);
+  yawValue.textContent = `${manualYaw}°`;
+  pitchValue.textContent = `${manualPitch}°`;
+  rollValue.textContent = `${manualRoll}°`;
 }
 
 function resetHeadRotationUI(): void {
   yawSlider.value = '0';
   pitchSlider.value = '0';
   rollSlider.value = '0';
-  applyHeadRotationFromSliders();
+  updateManualLabels();
+  activeRig?.resetHeadRotation();
 }
+
+function updateTrackingStatusBadge(fps: number, delegate: 'GPU' | 'CPU' | null): void {
+  const camActive = faceTracker.isActive();
+  const micActive = micTracker.isActive();
+  if (camActive) {
+    const dev = delegate ?? '...';
+    const fpsText = fps > 0 ? `${fps} FPS` : '...';
+    trackingStatus.textContent = `${fpsText} · ${dev}`;
+  } else if (micActive) {
+    trackingStatus.textContent = 'Mic';
+  } else {
+    trackingStatus.textContent = 'Idle';
+  }
+}
+
+viewer.setFrameCallback((dt) => {
+  const previewVisible = isPreviewVisibleNow();
+  const faceState = faceTracker.isActive()
+    ? faceTracker.processFrame(previewVisible)
+    : null;
+
+  const micReading = micTracker.update(dt);
+  if (micReading.active) {
+    micMeterFill.style.width = `${Math.round(micReading.rawLevel * 100)}%`;
+    micMeterFill.dataset.speaking = micReading.speaking > 0.02 ? 'true' : 'false';
+  } else {
+    micMeterFill.style.width = '0%';
+    micMeterFill.dataset.speaking = 'false';
+  }
+
+  const nowMs = performance.now();
+  if (nowMs - lastStatusUpdateMs >= 450) {
+    lastStatusUpdateMs = nowMs;
+    updateTrackingStatusBadge(faceState?.fps ?? 0, faceState?.delegate ?? null);
+  }
+
+  if (activeRig) {
+    const targetYawDeg = faceState ? faceState.pose.yaw : manualYaw;
+    const targetPitchDeg = faceState ? faceState.pose.pitch : manualPitch;
+    const targetRollDeg = faceState ? faceState.pose.roll : manualRoll;
+
+    activeRig.update(dt, {
+      targetYawDeg,
+      targetPitchDeg,
+      targetRollDeg,
+      smoothing: smoothingRatio,
+      speakingLevel: micReading.speaking,
+      idleEnabled: true,
+    });
+  }
+});
 
 form.addEventListener('submit', async (event) => {
   event.preventDefault();
@@ -339,17 +523,15 @@ form.addEventListener('submit', async (event) => {
     neckValue.textContent = '72%';
     resetHeadRotationUI();
     syncRigUI();
+    syncManualTestState();
 
     rigSection.hidden = false;
-    headTestSection.hidden = false;
 
     infoDisplayName.textContent = result.user.displayName;
     infoUsername.textContent = `@${result.user.name}`;
     infoType.textContent = result.avatarType;
     infoGroups.textContent = String(result.groups.length);
     avatarInfo.hidden = false;
-
-    console.table(result.rig.getParts());
 
     setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
   } catch (err) {
@@ -360,6 +542,120 @@ form.addEventListener('submit', async (event) => {
     loadBtn.disabled = false;
     loadBtn.textContent = 'Load';
   }
+});
+
+webcamBtn.addEventListener('click', async () => {
+  if (isStartingWebcam) return;
+
+  if (faceTracker.isActive()) {
+    faceTracker.stop();
+    webcamBtn.textContent = 'Start Webcam';
+    webcamBtn.classList.remove('btn-active');
+    calibrateBtn.disabled = true;
+    syncPreviewVisibility();
+    syncManualTestState();
+    updateTrackingStatusBadge(0, null);
+    return;
+  }
+
+  isStartingWebcam = true;
+  webcamBtn.disabled = true;
+  webcamBtn.textContent = 'Starting...';
+  try {
+    await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
+      setStatus(msg, 'loading');
+    });
+    webcamBtn.textContent = 'Stop Webcam';
+    webcamBtn.classList.add('btn-active');
+    calibrateBtn.disabled = false;
+    syncPreviewVisibility();
+    syncManualTestState();
+    updateTrackingStatusBadge(0, faceTracker.getState().delegate);
+    setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to start webcam.';
+    setStatus(message, 'error');
+    webcamBtn.textContent = 'Start Webcam';
+    webcamBtn.classList.remove('btn-active');
+    calibrateBtn.disabled = true;
+  } finally {
+    isStartingWebcam = false;
+    webcamBtn.disabled = false;
+  }
+});
+
+calibrateBtn.addEventListener('click', () => {
+  faceTracker.calibrate();
+  setStatus('Neutral head pose calibrated.', 'ok');
+});
+
+mirrorBtn.addEventListener('click', () => {
+  const next = !faceTracker.isMirror();
+  faceTracker.setMirror(next);
+  mirrorBtn.classList.toggle('active', next);
+  mirrorBtn.setAttribute('aria-pressed', String(next));
+  webcamVideo.classList.toggle('mirrored', next);
+});
+
+function setPreviewEnabled(enabled: boolean): void {
+  previewEnabled = enabled;
+  previewBtn.classList.toggle('active', enabled);
+  previewBtn.setAttribute('aria-pressed', String(enabled));
+  syncPreviewVisibility();
+}
+
+previewBtn.addEventListener('click', () => setPreviewEnabled(!previewEnabled));
+previewCloseBtn.addEventListener('click', () => setPreviewEnabled(false));
+
+smoothingSlider.addEventListener('input', () => {
+  const pct = Number.parseFloat(smoothingSlider.value);
+  smoothingRatio = pct / 100;
+  smoothingValue.textContent = `${pct}%`;
+});
+
+micBtn.addEventListener('click', async () => {
+  if (micTracker.isActive()) {
+    micTracker.stop();
+    micBtn.textContent = 'Start Mic';
+    micBtn.classList.remove('btn-active');
+    updateTrackingStatusBadge(
+      faceTracker.getState().fps,
+      faceTracker.getState().delegate
+    );
+    return;
+  }
+
+  micBtn.disabled = true;
+  micBtn.textContent = 'Starting...';
+  try {
+    await micTracker.start();
+    micBtn.textContent = 'Stop Mic';
+    micBtn.classList.add('btn-active');
+    updateTrackingStatusBadge(
+      faceTracker.getState().fps,
+      faceTracker.getState().delegate
+    );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to start microphone.';
+    setStatus(message, 'error');
+    micBtn.textContent = 'Start Mic';
+    micBtn.classList.remove('btn-active');
+  } finally {
+    micBtn.disabled = false;
+  }
+});
+
+micThresholdSlider.addEventListener('input', () => {
+  const pct = Number.parseFloat(micThresholdSlider.value);
+  micTracker.setThreshold(pct / 100);
+  micThresholdValue.textContent = `${pct}%`;
+  micThresholdMark.style.left = `${pct}%`;
+});
+
+micBounceSlider.addEventListener('input', () => {
+  const pct = Number.parseFloat(micBounceSlider.value);
+  micTracker.setGain(pct / 100);
+  micBounceValue.textContent = `${pct}%`;
 });
 
 guideToggleBtn.addEventListener('click', () => {
@@ -387,9 +683,9 @@ resetPartsBtn.addEventListener('click', () => {
   syncRigUI();
 });
 
-yawSlider.addEventListener('input', applyHeadRotationFromSliders);
-pitchSlider.addEventListener('input', applyHeadRotationFromSliders);
-rollSlider.addEventListener('input', applyHeadRotationFromSliders);
+yawSlider.addEventListener('input', updateManualLabels);
+pitchSlider.addEventListener('input', updateManualLabels);
+rollSlider.addEventListener('input', updateManualLabels);
 resetHeadBtn.addEventListener('click', resetHeadRotationUI);
 
 for (const btn of lightButtons) {
@@ -434,4 +730,10 @@ window.addEventListener('keydown', (event) => {
   if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
     setPanelVisible(panel.hidden);
   }
+});
+
+window.addEventListener('beforeunload', () => {
+  faceTracker.stop();
+  micTracker.stop();
+  viewer.dispose();
 });

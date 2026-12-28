@@ -1,6 +1,15 @@
 import * as THREE from 'three';
 import type { PartAssignment, RigPartInfo } from './types';
 
+export interface RigMotionInput {
+  targetYawDeg: number;
+  targetPitchDeg: number;
+  targetRollDeg: number;
+  smoothing: number;
+  speakingLevel: number;
+  idleEnabled: boolean;
+}
+
 interface IndexedPart {
   name: string;
   mesh: THREE.Mesh;
@@ -27,12 +36,15 @@ export class AvatarRig {
   private readonly totalHeight: number;
 
   private neckRatio: number;
-  private headRotationDeg = { yaw: 0, pitch: 0, roll: 0 };
+  private currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
+  private elapsedTime = 0;
+  private speechPhase = 0;
 
   constructor(meshes: THREE.Mesh[], totalHeight: number, initialNeckRatio = 0.72) {
     this.totalHeight = Math.max(totalHeight, 0.1);
     this.neckRatio = THREE.MathUtils.clamp(initialNeckRatio, MIN_NECK_RATIO, MAX_NECK_RATIO);
 
+    this.root.rotation.order = 'YXZ';
     this.bodyGroup.name = 'body_group';
     this.headPivot.name = 'head_pivot';
     this.headPivot.rotation.order = 'YXZ';
@@ -133,13 +145,101 @@ export class AvatarRig {
   }
 
   public setHeadRotationDeg(yaw: number, pitch: number, roll: number): void {
-    this.headRotationDeg = { yaw, pitch, roll };
-    this.applyHeadRotation();
+    this.currentPoseDeg = { yaw, pitch, roll };
+    this.applyRigTransforms(0, 0, 1, 1, 0, 0);
   }
 
   public resetHeadRotation(): void {
-    this.headRotationDeg = { yaw: 0, pitch: 0, roll: 0 };
-    this.applyHeadRotation();
+    this.currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
+    this.applyRigTransforms(0, 0, 1, 1, 0, 0);
+  }
+
+  public update(dt: number, input: RigMotionInput): void {
+    const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+    this.elapsedTime += clampedDt;
+
+    // Frame-rate-independent exponential damping
+    const smoothing = THREE.MathUtils.clamp(input.smoothing, 0, 0.85);
+    const lambda = THREE.MathUtils.lerp(28, 5.5, smoothing / 0.85);
+    const alpha = 1 - Math.exp(-lambda * clampedDt);
+
+    this.currentPoseDeg.yaw += (input.targetYawDeg - this.currentPoseDeg.yaw) * alpha;
+    this.currentPoseDeg.pitch +=
+      (input.targetPitchDeg - this.currentPoseDeg.pitch) * alpha;
+    this.currentPoseDeg.roll += (input.targetRollDeg - this.currentPoseDeg.roll) * alpha;
+
+    // Subtle idle breathing
+    let breathY = 0;
+    let breathPitch = 0;
+    let breathScaleY = 1;
+    if (input.idleEnabled) {
+      const breath = Math.sin(this.elapsedTime * 1.75);
+      breathY = breath * 0.018;
+      breathPitch = breath * 0.65;
+      breathScaleY = 1 + breath * 0.007;
+    }
+
+    // Lively speaking bounce & volume-preserving squash/stretch
+    const speaking = THREE.MathUtils.clamp(input.speakingLevel, 0, 1);
+    let bounceY = 0;
+    let stretchY = 1;
+    let speechPitch = 0;
+    if (speaking > 0.001) {
+      this.speechPhase += clampedDt * (10 + speaking * 8);
+      const pulse = 0.65 + 0.35 * Math.sin(this.speechPhase);
+      bounceY = speaking * pulse * 0.085;
+      stretchY = 1 + speaking * pulse * 0.032;
+      speechPitch = -speaking * 2.2;
+    } else {
+      this.speechPhase = 0;
+    }
+
+    this.applyRigTransforms(
+      breathY,
+      bounceY,
+      breathScaleY,
+      stretchY,
+      breathPitch,
+      speechPitch
+    );
+  }
+
+  private applyRigTransforms(
+    breathY: number,
+    bounceY: number,
+    breathScaleY: number,
+    stretchY: number,
+    breathPitch: number,
+    speechPitch: number
+  ): void {
+    const totalYaw = this.currentPoseDeg.yaw;
+    const totalPitch = this.currentPoseDeg.pitch + breathPitch + speechPitch;
+    const totalRoll = this.currentPoseDeg.roll;
+
+    // Split rotation between grounded body sway (root) and local head pivot
+    const bodyYaw = totalYaw * 0.22;
+    const bodyPitch = totalPitch * 0.12;
+    const bodyRoll = totalRoll * 0.18;
+
+    this.root.rotation.set(
+      THREE.MathUtils.degToRad(bodyPitch),
+      THREE.MathUtils.degToRad(bodyYaw),
+      THREE.MathUtils.degToRad(bodyRoll),
+      'YXZ'
+    );
+
+    this.headPivot.rotation.set(
+      THREE.MathUtils.degToRad(totalPitch - bodyPitch),
+      THREE.MathUtils.degToRad(totalYaw - bodyYaw),
+      THREE.MathUtils.degToRad(totalRoll - bodyRoll),
+      'YXZ'
+    );
+
+    this.root.position.y = breathY + bounceY;
+
+    const finalScaleY = breathScaleY * stretchY;
+    const finalScaleXZ = 1 / Math.sqrt(Math.max(finalScaleY, 0.5));
+    this.root.scale.set(finalScaleXZ, finalScaleY, finalScaleXZ);
   }
 
   private computeAutoPart(entry: IndexedPart): PartAssignment {
@@ -148,15 +248,6 @@ export class AvatarRig {
 
   private getEffectivePart(entry: IndexedPart): PartAssignment {
     return this.overrides.get(entry.name) ?? this.computeAutoPart(entry);
-  }
-
-  private applyHeadRotation(): void {
-    this.headPivot.rotation.set(
-      THREE.MathUtils.degToRad(this.headRotationDeg.pitch),
-      THREE.MathUtils.degToRad(this.headRotationDeg.yaw),
-      THREE.MathUtils.degToRad(this.headRotationDeg.roll),
-      'YXZ'
-    );
   }
 
   private rebuildSegmentation(): void {
@@ -187,7 +278,10 @@ export class AvatarRig {
       pivotZ /= pivotSource.length;
     }
 
-    // Reset rotation before reparenting so offsets stay exact with zero drift
+    const prevRootRot = this.root.rotation.clone();
+    const prevHeadRot = this.headPivot.rotation.clone();
+
+    this.root.rotation.set(0, 0, 0, 'YXZ');
     this.headPivot.rotation.set(0, 0, 0, 'YXZ');
     this.headPivot.position.set(pivotX, neckY, pivotZ);
 
@@ -202,7 +296,8 @@ export class AvatarRig {
       }
     }
 
-    this.applyHeadRotation();
+    this.root.rotation.copy(prevRootRot);
+    this.headPivot.rotation.copy(prevHeadRot);
     this.root.updateMatrixWorld(true);
   }
 }
