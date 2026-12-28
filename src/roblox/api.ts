@@ -16,8 +16,13 @@ function sleep(ms: number): Promise<void> {
 
 async function readErrorMessage(response: Response, fallback: string): Promise<string> {
   try {
-    const data = (await response.json()) as { error?: string };
+    const data = (await response.json()) as {
+      error?: string;
+      errors?: Array<{ message?: string }>;
+    };
     if (data.error) return data.error;
+    const robloxMessage = data.errors?.[0]?.message;
+    if (robloxMessage) return `${fallback} (${response.status}): ${robloxMessage}`;
   } catch {
     // Ignore JSON parse errors and fall back to status text
   }

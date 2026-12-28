@@ -1,5 +1,9 @@
 import type { Plugin } from 'vite';
 
+export interface RobloxProxyOptions {
+  apiKey?: string;
+}
+
 interface HttpReq {
   method?: string;
   url?: string;
@@ -18,6 +22,12 @@ const HASH_PATTERN = /^[a-zA-Z0-9_-]+$/;
 const NUMERIC_PATTERN = /^\d+$/;
 const RBXCDN_HOST_PATTERN = /^t[0-7]\.rbxcdn\.com$/i;
 
+const CLEAN_HEADERS: Record<string, string> = {
+  'User-Agent':
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+  Accept: 'application/json',
+};
+
 function resolveRbxCdnUrl(hash: string): string {
   let i = 31;
   for (let t = 0; t < hash.length; t++) {
@@ -30,6 +40,32 @@ function sendJson(res: HttpRes, status: number, payload: unknown): void {
   res.statusCode = status;
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.end(JSON.stringify(payload));
+}
+
+function extractRobloxError(rawBody: string): string | null {
+  const trimmed = rawBody.trim();
+  if (!trimmed) return null;
+
+  try {
+    const parsed = JSON.parse(trimmed) as {
+      errors?: Array<{ code?: number; message?: string }>;
+      error?: string;
+      message?: string;
+    };
+    const firstMsg = parsed.errors?.[0]?.message;
+    if (firstMsg) return firstMsg;
+    if (typeof parsed.error === 'string' && parsed.error.trim()) return parsed.error.trim();
+    if (typeof parsed.message === 'string' && parsed.message.trim()) return parsed.message.trim();
+  } catch {
+    // Non-JSON response body
+  }
+
+  return trimmed.slice(0, 300);
+}
+
+function logUpstreamError(route: string, status: number, rawBody: string): void {
+  const preview = rawBody.trim().slice(0, 500) || '(empty body)';
+  console.error(`[roblox-proxy] ${route} -> HTTP ${status}: ${preview}`);
 }
 
 function readBody(req: HttpReq): Promise<string> {
@@ -53,7 +89,8 @@ function readBody(req: HttpReq): Promise<string> {
 async function handleProxyRequest(
   req: HttpReq,
   res: HttpRes,
-  next: () => void
+  next: () => void,
+  apiKey: string
 ): Promise<void> {
   const rawUrl = req.url ?? '';
   const url = new URL(rawUrl, 'http://localhost');
@@ -80,18 +117,24 @@ async function handleProxyRequest(
 
       const upstream = await fetch('https://users.roblox.com/v1/usernames/users', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { ...CLEAN_HEADERS, 'Content-Type': 'application/json' },
         body: JSON.stringify({ usernames: [username], excludeBannedUsers: false }),
       });
 
+      const bodyText = await upstream.text();
       if (!upstream.ok) {
+        logUpstreamError('/api/roblox/users', upstream.status, bodyText);
+        const detail = extractRobloxError(bodyText);
         sendJson(res, upstream.status, {
-          error: `Roblox Users API returned ${upstream.status}.`,
+          error: detail
+            ? `Roblox Users API returned ${upstream.status}: ${detail}`
+            : `Roblox Users API returned ${upstream.status}.`,
+          upstreamStatus: upstream.status,
         });
         return;
       }
 
-      const json = (await upstream.json()) as {
+      const json = JSON.parse(bodyText) as {
         data?: Array<{ id: number; name: string; displayName: string }>;
       };
       const user = json.data?.[0];
@@ -116,16 +159,40 @@ async function handleProxyRequest(
         return;
       }
 
+      const headers: Record<string, string> = { ...CLEAN_HEADERS };
+      if (apiKey) {
+        headers['x-api-key'] = apiKey;
+      }
+
       const upstream = await fetch(
-        `https://thumbnails.roblox.com/v1/users/avatar-3d?userId=${userId}`
+        `https://thumbnails.roblox.com/v1/users/avatar-3d?userId=${userId}`,
+        { headers }
       );
-      const body = await upstream.text();
+      const rawBody = await upstream.text();
+
+      if (!upstream.ok) {
+        logUpstreamError('/api/roblox/avatar-3d', upstream.status, rawBody);
+        const detail = extractRobloxError(rawBody) ?? 'Unauthorized';
+        if ((upstream.status === 401 || upstream.status === 403) && !apiKey) {
+          sendJson(res, upstream.status, {
+            error: `Roblox 3D Thumbnail API returned ${upstream.status} (${detail}). Add ROBLOX_API_KEY (thumbnails:read) to .env and restart dev server.`,
+            upstreamStatus: upstream.status,
+          });
+          return;
+        }
+        sendJson(res, upstream.status, {
+          error: `Roblox 3D Thumbnail API returned ${upstream.status}: ${detail}`,
+          upstreamStatus: upstream.status,
+        });
+        return;
+      }
+
       res.statusCode = upstream.status;
       res.setHeader(
         'Content-Type',
         upstream.headers.get('content-type') ?? 'application/json; charset=utf-8'
       );
-      res.end(body);
+      res.end(rawBody);
       return;
     }
 
@@ -138,16 +205,23 @@ async function handleProxyRequest(
       }
 
       const upstream = await fetch(
-        `https://avatar.roblox.com/v1/users/${userId}/avatar`
+        `https://avatar.roblox.com/v1/users/${userId}/avatar`,
+        { headers: { ...CLEAN_HEADERS } }
       );
+      const rawBody = await upstream.text();
       if (!upstream.ok) {
+        logUpstreamError('/api/roblox/avatar-meta', upstream.status, rawBody);
+        const detail = extractRobloxError(rawBody);
         sendJson(res, upstream.status, {
-          error: `Roblox Avatar API returned ${upstream.status}.`,
+          error: detail
+            ? `Roblox Avatar API returned ${upstream.status}: ${detail}`
+            : `Roblox Avatar API returned ${upstream.status}.`,
+          upstreamStatus: upstream.status,
         });
         return;
       }
 
-      const data = (await upstream.json()) as {
+      const data = JSON.parse(rawBody) as {
         playerAvatarType?: string;
         bodyColors?: Record<string, number>;
         scales?: Record<string, number>;
@@ -186,19 +260,26 @@ async function handleProxyRequest(
         return;
       }
 
-      const upstream = await fetch(targetUrl.toString());
+      const upstream = await fetch(targetUrl.toString(), {
+        headers: { ...CLEAN_HEADERS },
+      });
+      const rawBody = await upstream.text();
       if (!upstream.ok) {
+        logUpstreamError('/api/roblox/manifest', upstream.status, rawBody);
+        const detail = extractRobloxError(rawBody);
         sendJson(res, upstream.status, {
-          error: `Failed to fetch 3D manifest (${upstream.status}).`,
+          error: detail
+            ? `Failed to fetch 3D manifest (${upstream.status}): ${detail}`
+            : `Failed to fetch 3D manifest (${upstream.status}).`,
+          upstreamStatus: upstream.status,
         });
         return;
       }
 
-      const body = await upstream.text();
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/json; charset=utf-8');
       res.setHeader('Cache-Control', 'public, max-age=300');
-      res.end(body);
+      res.end(rawBody);
       return;
     }
 
@@ -211,10 +292,18 @@ async function handleProxyRequest(
       }
 
       const cdnUrl = resolveRbxCdnUrl(hash);
-      const upstream = await fetch(cdnUrl);
+      const upstream = await fetch(cdnUrl, {
+        headers: { ...CLEAN_HEADERS, Accept: '*/*' },
+      });
       if (!upstream.ok) {
+        const rawBody = await upstream.text();
+        logUpstreamError('/api/roblox/hash', upstream.status, rawBody);
+        const detail = extractRobloxError(rawBody);
         sendJson(res, upstream.status, {
-          error: `Failed to fetch CDN asset (${upstream.status}).`,
+          error: detail
+            ? `Failed to fetch CDN asset (${upstream.status}): ${detail}`
+            : `Failed to fetch CDN asset (${upstream.status}).`,
+          upstreamStatus: upstream.status,
         });
         return;
       }
@@ -233,17 +322,20 @@ async function handleProxyRequest(
     next();
   } catch (err) {
     const message = err instanceof Error ? err.message : 'Unexpected proxy error.';
+    console.error(`[roblox-proxy] ${pathname} -> ERROR: ${message}`);
     sendJson(res, 502, { error: message });
   }
 }
 
-export function robloxProxyPlugin(): Plugin {
+export function robloxProxyPlugin(options: RobloxProxyOptions = {}): Plugin {
+  const apiKey = (options.apiKey ?? '').trim();
+
   return {
     name: 'roblox-proxy-plugin',
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.url?.startsWith('/api/roblox/')) {
-          void handleProxyRequest(req as HttpReq, res as HttpRes, next);
+          void handleProxyRequest(req as HttpReq, res as HttpRes, next, apiKey);
         } else {
           next();
         }
@@ -252,7 +344,7 @@ export function robloxProxyPlugin(): Plugin {
     configurePreviewServer(server) {
       server.middlewares.use((req, res, next) => {
         if (req.url?.startsWith('/api/roblox/')) {
-          void handleProxyRequest(req as HttpReq, res as HttpRes, next);
+          void handleProxyRequest(req as HttpReq, res as HttpRes, next, apiKey);
         } else {
           next();
         }
