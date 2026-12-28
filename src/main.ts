@@ -58,7 +58,7 @@ const TOUR_STEPS: TourStep[] = [
   {
     title: 'Adjust Face Rig',
     description:
-      'If eyes or mouth look slightly misaligned, expand Face Settings and drag boxes with Pin Face.',
+      'If the eyes or mouth look misaligned, drag the boxes directly on your avatar right now to line them up. Everything looks good? Just click Next.',
     openTab: 'avatar',
     highlightTabs: ['avatar'],
   },
@@ -259,10 +259,96 @@ function runControlMode(): void {
     <span class="kbd">H</span>
   </button>
 
-  <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
-    <span class="help-q">?</span>
-    <span>How to Use</span>
-  </button>
+  <div id="top-left-bar" class="top-left-bar">
+    <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
+      <span class="help-q">?</span>
+      <span>How to Use</span>
+    </button>
+    <button id="about-trigger" class="about-trigger" type="button" aria-label="About Roblox VTuber by elysion">
+      by elysion
+    </button>
+  </div>
+
+  <div id="about-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="about-title" hidden>
+    <div class="modal-card">
+      <div class="modal-header">
+        <div>
+          <h2 id="about-title" class="modal-title">Roblox VTuber</h2>
+          <p class="modal-subtitle">100% Free &amp; Open Source. Made by Zeren (elysion).</p>
+        </div>
+        <button id="about-close-btn" class="modal-close-btn" type="button" aria-label="Close">×</button>
+      </div>
+
+      <div class="support-card">
+        <p class="support-copy">
+          If this tool helps your videos or streams, the only price is subscribing to my YouTube channel.
+        </p>
+        <a
+          class="yt-subscribe-btn"
+          href="https://www.youtube.com/@thelysion"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8ZM9.6 15.6V8.4l6.3 3.6-6.3 3.6Z" />
+          </svg>
+          <span>Subscribe on YouTube</span>
+        </a>
+      </div>
+
+      <div class="social-grid">
+        <a class="social-card" href="https://github.com/zerenezgi/roblox-vtuber" target="_blank" rel="noopener noreferrer">
+          <span class="social-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.1.1 1.8 1.2 1.8 1.2 1 1.7 2.7 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.1v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z" />
+            </svg>
+          </span>
+          <span class="social-meta">
+            <span class="social-name">GitHub</span>
+            <span class="social-sub">Source code &amp; stars</span>
+          </span>
+        </a>
+
+        <a class="social-card" href="https://www.youtube.com/@thelysion" target="_blank" rel="noopener noreferrer">
+          <span class="social-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31.4 31.4 0 0 0 0 12a31.4 31.4 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31.4 31.4 0 0 0 24 12a31.4 31.4 0 0 0-.5-5.8ZM9.6 15.6V8.4l6.3 3.6-6.3 3.6Z" />
+            </svg>
+          </span>
+          <span class="social-meta">
+            <span class="social-name">YouTube</span>
+            <span class="social-sub">@thelysion</span>
+          </span>
+        </a>
+
+        <a class="social-card" href="https://www.linkedin.com/in/zeren-ezgi-erdogan" target="_blank" rel="noopener noreferrer">
+          <span class="social-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="currentColor">
+              <path d="M4.98 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5ZM3 9h4v12H3V9Zm7 0h3.8v1.7h.1c.5-1 1.8-2 3.7-2 4 0 4.7 2.6 4.7 6V21h-4v-5.5c0-1.3 0-3-1.8-3s-2.1 1.4-2.1 2.9V21h-4V9Z" />
+            </svg>
+          </span>
+          <span class="social-meta">
+            <span class="social-name">LinkedIn</span>
+            <span class="social-sub">Connect with me</span>
+          </span>
+        </a>
+
+        <a class="social-card" href="https://www.instagram.com/zeren.md/" target="_blank" rel="noopener noreferrer">
+          <span class="social-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="2.5" y="2.5" width="19" height="19" rx="5" />
+              <circle cx="12" cy="12" r="4.2" />
+              <circle cx="17.5" cy="6.5" r="1" fill="currentColor" stroke="none" />
+            </svg>
+          </span>
+          <span class="social-meta">
+            <span class="social-name">Instagram</span>
+            <span class="social-sub">Found a bug? DM me</span>
+          </span>
+        </a>
+      </div>
+    </div>
+  </div>
 
   <div id="tour-card" class="tour-card" role="dialog" aria-labelledby="tour-title" hidden>
     <div class="tour-top">
@@ -277,6 +363,9 @@ function runControlMode(): void {
     <div class="tour-body">
       <h2 id="tour-title" class="tour-title">Load Your Avatar</h2>
       <p id="tour-desc" class="tour-desc"></p>
+      <p id="tour-support-note" class="tour-support-note" hidden>
+        All set! This tool is 100% free &amp; open source — if it helps, consider subscribing on <a href="https://www.youtube.com/@thelysion" target="_blank" rel="noopener noreferrer">YouTube</a>.
+      </p>
       <div class="tour-actions">
         <button id="tour-skip-btn" class="tour-skip-btn" type="button">Skip</button>
         <div class="tour-nav">
@@ -692,7 +781,11 @@ function runControlMode(): void {
   const hideUiBtn = document.querySelector<HTMLButtonElement>('#hide-ui-btn')!;
   const showUiBtn = document.querySelector<HTMLButtonElement>('#show-ui-btn')!;
 
+  const topLeftBar = document.querySelector<HTMLDivElement>('#top-left-bar')!;
   const helpTrigger = document.querySelector<HTMLButtonElement>('#help-trigger')!;
+  const aboutTrigger = document.querySelector<HTMLButtonElement>('#about-trigger')!;
+  const aboutModal = document.querySelector<HTMLDivElement>('#about-modal')!;
+  const aboutCloseBtn = document.querySelector<HTMLButtonElement>('#about-close-btn')!;
   const tourCard = document.querySelector<HTMLDivElement>('#tour-card')!;
   const tourStepBadge = document.querySelector<HTMLSpanElement>('#tour-step-badge')!;
   const tourDots = Array.from(
@@ -700,6 +793,7 @@ function runControlMode(): void {
   );
   const tourTitle = document.querySelector<HTMLHeadingElement>('#tour-title')!;
   const tourDesc = document.querySelector<HTMLParagraphElement>('#tour-desc')!;
+  const tourSupportNote = document.querySelector<HTMLParagraphElement>('#tour-support-note')!;
   const tourSkipBtn = document.querySelector<HTMLButtonElement>('#tour-skip-btn')!;
   const tourBackBtn = document.querySelector<HTMLButtonElement>('#tour-back-btn')!;
   const tourNextBtn = document.querySelector<HTMLButtonElement>('#tour-next-btn')!;
@@ -798,6 +892,9 @@ function runControlMode(): void {
 
   let uiHidden = false;
   let activeTourIndex: number | null = null;
+  let tourStep3Active = false;
+  let tourPrevShowBoxes = false;
+  let tourPrevFaceSettingsOpen = false;
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
@@ -854,6 +951,47 @@ function runControlMode(): void {
     }
   }
 
+  function setShowFaceBoxes(enabled: boolean): void {
+    showFaceBoxes = enabled;
+    showBoxesBtn.classList.toggle('active', showFaceBoxes);
+    showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
+    syncUvPreviewVisibility();
+    activeFaceRig?.setShowBoxes(showFaceBoxes);
+  }
+
+  function enterTourStep3(): void {
+    if (!tourStep3Active) {
+      tourPrevShowBoxes = showFaceBoxes;
+      tourPrevFaceSettingsOpen = faceSettingsDetails.open;
+      tourStep3Active = true;
+    }
+    faceSettingsDetails.open = true;
+    setShowFaceBoxes(true);
+    if (activeRig && activeFaceRig && activePinStep === 0) {
+      startPinFace();
+    }
+  }
+
+  function leaveTourStep3(): void {
+    if (!tourStep3Active) return;
+    tourStep3Active = false;
+    if (activePinStep > 0) {
+      cancelPinFace();
+    }
+    if (!tourPrevShowBoxes) {
+      setShowFaceBoxes(false);
+    }
+    faceSettingsDetails.open = tourPrevFaceSettingsOpen;
+  }
+
+  function openAboutModal(): void {
+    aboutModal.hidden = false;
+  }
+
+  function closeAboutModal(): void {
+    aboutModal.hidden = true;
+  }
+
   function clearTourHighlights(): void {
     for (const btn of railButtons) {
       btn.classList.remove('tour-highlight');
@@ -863,6 +1001,11 @@ function runControlMode(): void {
   function renderTourStep(index: number): void {
     const step = TOUR_STEPS[index];
     if (!step) return;
+
+    if (tourStep3Active && index !== 2) {
+      leaveTourStep3();
+    }
+
     activeTourIndex = index;
 
     if (uiHidden) {
@@ -880,6 +1023,7 @@ function runControlMode(): void {
     tourStepBadge.textContent = `Step ${index + 1} of ${TOUR_STEPS.length}`;
     tourTitle.textContent = step.title;
     tourDesc.textContent = step.description;
+    tourSupportNote.hidden = index !== TOUR_STEPS.length - 1;
 
     for (let i = 0; i < tourDots.length; i++) {
       tourDots[i].classList.toggle('active', i === index);
@@ -888,9 +1032,16 @@ function runControlMode(): void {
     tourBackBtn.hidden = index === 0;
     tourNextBtn.textContent = index === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
     tourCard.hidden = false;
+
+    if (index === 2) {
+      enterTourStep3();
+    }
   }
 
   function closeTour(markDone = true): void {
+    if (tourStep3Active) {
+      leaveTourStep3();
+    }
     activeTourIndex = null;
     tourCard.hidden = true;
     clearTourHighlights();
@@ -1045,11 +1196,14 @@ function runControlMode(): void {
   function setUiVisible(visible: boolean): void {
     uiHidden = !visible;
     uiShell.hidden = uiHidden;
-    helpTrigger.hidden = uiHidden;
+    topLeftBar.hidden = uiHidden;
     showUiBtn.hidden = !uiHidden;
-    if (uiHidden && activeTourIndex !== null) {
-      tourCard.hidden = true;
-    } else if (!uiHidden && activeTourIndex !== null) {
+    if (uiHidden) {
+      closeAboutModal();
+      if (activeTourIndex !== null) {
+        tourCard.hidden = true;
+      }
+    } else if (activeTourIndex !== null) {
       tourCard.hidden = false;
     }
     syncPreviewVisibility();
@@ -1688,6 +1842,11 @@ function runControlMode(): void {
       pushSyncStateImmediate();
 
       setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
+
+      // If user is currently on interactive Step 3 of the tour, activate live box editing
+      if (tourStep3Active && activeFaceRig && activePinStep === 0) {
+        enterTourStep3();
+      }
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to load avatar.';
       setStatus(message, 'error');
@@ -1710,12 +1869,28 @@ function runControlMode(): void {
   hideUiBtn.addEventListener('click', () => setUiVisible(false));
   showUiBtn.addEventListener('click', () => setUiVisible(true));
 
-  // Onboarding tour handlers
+  // Onboarding tour & About modal handlers
   helpTrigger.addEventListener('click', () => {
+    closeAboutModal();
     if (activeTourIndex !== null) {
       closeTour(true);
     } else {
       renderTourStep(0);
+    }
+  });
+
+  aboutTrigger.addEventListener('click', () => {
+    if (aboutModal.hidden) {
+      openAboutModal();
+    } else {
+      closeAboutModal();
+    }
+  });
+
+  aboutCloseBtn.addEventListener('click', closeAboutModal);
+  aboutModal.addEventListener('click', (event) => {
+    if (event.target === aboutModal) {
+      closeAboutModal();
     }
   });
 
@@ -2002,11 +2177,7 @@ function runControlMode(): void {
   pinCancelBtn.addEventListener('click', cancelPinFace);
 
   showBoxesBtn.addEventListener('click', () => {
-    showFaceBoxes = !showFaceBoxes;
-    showBoxesBtn.classList.toggle('active', showFaceBoxes);
-    showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
-    syncUvPreviewVisibility();
-    activeFaceRig?.setShowBoxes(showFaceBoxes);
+    setShowFaceBoxes(!showFaceBoxes);
   });
 
   function previewEventToCanvasCoords(event: PointerEvent): { x: number; y: number } {
@@ -2252,12 +2423,16 @@ function runControlMode(): void {
 
   window.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
-      if (activePinStep > 0) {
-        cancelPinFace();
+      if (!aboutModal.hidden) {
+        closeAboutModal();
         return;
       }
       if (activeTourIndex !== null) {
         closeTour(true);
+        return;
+      }
+      if (activePinStep > 0) {
+        cancelPinFace();
         return;
       }
     }
