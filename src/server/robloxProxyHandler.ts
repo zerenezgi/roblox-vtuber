@@ -180,18 +180,27 @@ function logUpstreamError(route: string, status: number, rawBody: string): void 
 }
 
 async function readJsonBody(req: ProxyReq): Promise<Record<string, unknown>> {
-  if (req.body !== undefined && req.body !== null) {
-    if (typeof req.body === 'string') {
-      return JSON.parse(req.body || '{}') as Record<string, unknown>;
+  let preParsed: unknown;
+  try {
+    preParsed = req.body;
+  } catch (err) {
+    throw new Error(
+      `Failed to parse request body: ${err instanceof Error ? err.message : String(err)}`
+    );
+  }
+
+  if (preParsed !== undefined && preParsed !== null) {
+    if (typeof preParsed === 'string') {
+      return JSON.parse(preParsed || '{}') as Record<string, unknown>;
     }
-    if (req.body instanceof Uint8Array) {
-      return JSON.parse(new TextDecoder().decode(req.body) || '{}') as Record<
+    if (preParsed instanceof Uint8Array) {
+      return JSON.parse(new TextDecoder().decode(preParsed) || '{}') as Record<
         string,
         unknown
       >;
     }
-    if (typeof req.body === 'object') {
-      return req.body as Record<string, unknown>;
+    if (typeof preParsed === 'object') {
+      return preParsed as Record<string, unknown>;
     }
   }
 
@@ -596,8 +605,8 @@ export async function handleRobloxProxyRequest(
 
     onUnhandled();
   } catch (err) {
-    const message = err instanceof Error ? err.message : 'Unexpected proxy error.';
+    const message = err instanceof Error ? err.message : String(err);
     console.error(`[roblox-proxy] ${pathname} -> ERROR: ${message}`);
-    sendJson(res, 502, { error: message });
+    sendJson(res, 500, { error: message || 'Unexpected proxy error.' });
   }
 }

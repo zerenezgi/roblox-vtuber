@@ -4,8 +4,8 @@
   "outputDirectory": "dist",
   "rewrites": [
     {
-      "source": "/api/roblox/:path*",
-      "destination": "/api/roblox?__path=:path*"
+      "source": "/api/roblox/(.*)",
+      "destination": "/api/roblox?__path=$1"
     },
     {
       "source": "/overlay",
