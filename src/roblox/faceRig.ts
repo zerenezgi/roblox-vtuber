@@ -29,6 +29,7 @@ export interface FaceAnchors {
 export interface FaceRigSettings {
   intensity: number;
   restNarrow: number;
+  blinkMinScale: number;
 }
 
 export interface FaceRigInput {
@@ -47,6 +48,7 @@ interface StoredFaceDataV3 {
   mouthIslandIds?: number[];
   intensity?: number;
   restNarrow?: number;
+  blinkMinScale?: number;
 }
 
 interface FeatureBox2D {
@@ -74,11 +76,29 @@ interface IslandAssignment {
   source: 'saved' | 'auto' | 'default';
 }
 
+interface HeadFrontSurfaceGrid {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+  cols: number;
+  rows: number;
+  grid: Float32Array;
+}
+
+interface MouthSnapEntry {
+  mesh: THREE.Mesh;
+  origPositions: Float32Array;
+  origSurfaceZ: Float32Array;
+}
+
 const STORAGE_PREFIX = 'roblox-vtuber:face-pins:v3:';
 const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
 const DEFAULT_INTENSITY = 1.0;
 const DEFAULT_REST_NARROW = 0.45;
+const DEFAULT_BLINK_MIN_SCALE = 0.24;
+const MOUTH_MIN_CLEARANCE = 0.0045;
 
 function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
@@ -174,11 +194,18 @@ export class ProceduralFaceRig {
   // --- 3D Islands mode state ---
   private readonly islandMap = new Map<number, MeshIsland>();
   private readonly islandMeshes = new Map<number, THREE.Mesh>();
+  private readonly origIslandPositions = new Map<number, Float32Array>();
   private readonly staticIslandsGroup = new THREE.Group();
   private readonly leftEyePivot = new THREE.Group();
   private readonly rightEyePivot = new THREE.Group();
   private readonly mouthPivot = new THREE.Group();
   private readonly debugWireframes: THREE.LineSegments[] = [];
+  private mouthDebugWire: THREE.LineSegments | null = null;
+  private mouthSurfaceGrid: HeadFrontSurfaceGrid | null = null;
+  private mouthSnapEntries: MouthSnapEntry[] = [];
+  private mouthClonedMaterials: THREE.Material[] = [];
+  private mouthPivotY = 0;
+  private lastAppliedMouthScale = Number.NaN;
   private islandAssignment: IslandAssignment = {
     leftIds: [],
     rightIds: [],
@@ -218,6 +245,7 @@ export class ProceduralFaceRig {
   private showBoxes = false;
   private intensity = DEFAULT_INTENSITY;
   private restNarrow = DEFAULT_REST_NARROW;
+  private blinkMinScale = DEFAULT_BLINK_MIN_SCALE;
 
   private textureReady = false;
   private pendingAutoDetect = false;
@@ -255,6 +283,9 @@ export class ProceduralFaceRig {
       }
       if (typeof stored.restNarrow === 'number' && Number.isFinite(stored.restNarrow)) {
         this.restNarrow = THREE.MathUtils.clamp(stored.restNarrow, 0, 1.0);
+      }
+      if (typeof stored.blinkMinScale === 'number' && Number.isFinite(stored.blinkMinScale)) {
+        this.blinkMinScale = THREE.MathUtils.clamp(stored.blinkMinScale, 0.1, 0.45);
       }
     }
 
@@ -315,6 +346,13 @@ export class ProceduralFaceRig {
       for (let i = 1; i < islands.length; i++) {
         const isl = islands[i];
         this.islandMap.set(isl.id, isl);
+        const posAttr = isl.geometry.getAttribute('position');
+        if (posAttr) {
+          this.origIslandPositions.set(
+            isl.id,
+            new Float32Array(posAttr.array as ArrayLike<number>)
+          );
+        }
         const mesh = new THREE.Mesh(isl.geometry, this.headMesh.material);
         mesh.name = `face_island_${isl.id}`;
         mesh.userData.islandId = isl.id;
@@ -517,14 +555,219 @@ export class ProceduralFaceRig {
       }
     }
     this.debugWireframes.length = 0;
+    this.mouthDebugWire = null;
+  }
+
+  private disposeMouthClonedMaterials(): void {
+    for (const mat of this.mouthClonedMaterials) {
+      mat.dispose();
+    }
+    this.mouthClonedMaterials.length = 0;
+  }
+
+  private createMouthMaterial(): THREE.Material | THREE.Material[] {
+    this.disposeMouthClonedMaterials();
+    const isArray = Array.isArray(this.headMesh.material);
+    const rawList: THREE.Material[] = Array.isArray(this.headMesh.material)
+      ? this.headMesh.material
+      : [this.headMesh.material];
+    const clonedList: THREE.Material[] = rawList.map((rawMat) => {
+      const cloned = rawMat.clone();
+      cloned.polygonOffset = true;
+      cloned.polygonOffsetFactor = -1;
+      cloned.polygonOffsetUnits = -1;
+      cloned.depthTest = true;
+      this.mouthClonedMaterials.push(cloned);
+      return cloned;
+    });
+    return isArray ? clonedList : clonedList[0];
+  }
+
+  private buildHeadFrontSurfaceGrid(mouthBox: THREE.Box3): HeadFrontSurfaceGrid | null {
+    if (mouthBox.isEmpty()) return null;
+    const posAttr = this.headMesh.geometry.getAttribute('position');
+    if (!posAttr || posAttr.count < 3) return null;
+
+    const mouthSize = mouthBox.getSize(new THREE.Vector3());
+    const padX = Math.max(mouthSize.x * 0.15, 0.03);
+    const padY = Math.max(mouthSize.y * 0.45, 0.05);
+    const minX = mouthBox.min.x - padX;
+    const maxX = mouthBox.max.x + padX;
+    const minY = mouthBox.min.y - padY;
+    const maxY = mouthBox.max.y + padY;
+    const cols = 32;
+    const rows = 32;
+    const grid = new Float32Array(cols * rows);
+    grid.fill(NaN);
+
+    const spanX = Math.max(maxX - minX, 1e-6);
+    const spanY = Math.max(maxY - minY, 1e-6);
+    const index = this.headMesh.geometry.index;
+    const triCount = Math.floor((index ? index.count : posAttr.count) / 3);
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+      const z0 = posAttr.getZ(i0);
+      const z1 = posAttr.getZ(i1);
+      const z2 = posAttr.getZ(i2);
+      if (Math.max(z0, z1, z2) <= this.headCenter.z) continue;
+
+      const x0 = posAttr.getX(i0);
+      const y0 = posAttr.getY(i0);
+      const x1 = posAttr.getX(i1);
+      const y1 = posAttr.getY(i1);
+      const x2 = posAttr.getX(i2);
+      const y2 = posAttr.getY(i2);
+
+      const tMinX = Math.min(x0, x1, x2);
+      const tMaxX = Math.max(x0, x1, x2);
+      const tMinY = Math.min(y0, y1, y2);
+      const tMaxY = Math.max(y0, y1, y2);
+      if (tMaxX < minX || tMinX > maxX || tMaxY < minY || tMinY > maxY) continue;
+
+      // Filter out side/back-facing triangles using normalized cross product Z
+      const e1x = x1 - x0;
+      const e1y = y1 - y0;
+      const e1z = z1 - z0;
+      const e2x = x2 - x0;
+      const e2y = y2 - y0;
+      const e2z = z2 - z0;
+      const nx = e1y * e2z - e1z * e2y;
+      const ny = e1z * e2x - e1x * e2z;
+      const nz = e1x * e2y - e1y * e2x;
+      const nLen = Math.sqrt(nx * nx + ny * ny + nz * nz);
+      if (nLen < 1e-8 || nz / nLen <= 0.05) continue;
+
+      const denom = (y1 - y2) * (x0 - x2) + (x2 - x1) * (y0 - y2);
+      if (Math.abs(denom) < 1e-9) continue;
+
+      const c0 = Math.max(0, Math.floor(((tMinX - minX) / spanX) * (cols - 1)));
+      const c1 = Math.min(cols - 1, Math.ceil(((tMaxX - minX) / spanX) * (cols - 1)));
+      const r0 = Math.max(0, Math.floor(((tMinY - minY) / spanY) * (rows - 1)));
+      const r1 = Math.min(rows - 1, Math.ceil(((tMaxY - minY) / spanY) * (rows - 1)));
+
+      for (let r = r0; r <= r1; r++) {
+        const py = minY + (r / (rows - 1)) * spanY;
+        const rowOff = r * cols;
+        for (let c = c0; c <= c1; c++) {
+          const px = minX + (c / (cols - 1)) * spanX;
+          const w0 = ((y1 - y2) * (px - x2) + (x2 - x1) * (py - y2)) / denom;
+          const w1 = ((y2 - y0) * (px - x2) + (x0 - x2) * (py - y2)) / denom;
+          const w2 = 1 - w0 - w1;
+          if (w0 >= -1e-4 && w1 >= -1e-4 && w2 >= -1e-4) {
+            const z = w0 * z0 + w1 * z1 + w2 * z2;
+            const idx = rowOff + c;
+            if (!Number.isFinite(grid[idx]) || z > grid[idx]) {
+              grid[idx] = z;
+            }
+          }
+        }
+      }
+    }
+
+    return { minX, maxX, minY, maxY, cols, rows, grid };
+  }
+
+  private sampleHeadFrontZ(x: number, y: number): number {
+    const sg = this.mouthSurfaceGrid;
+    if (!sg) return NaN;
+    const spanX = Math.max(sg.maxX - sg.minX, 1e-6);
+    const spanY = Math.max(sg.maxY - sg.minY, 1e-6);
+    const fx = ((x - sg.minX) / spanX) * (sg.cols - 1);
+    const fy = ((y - sg.minY) / spanY) * (sg.rows - 1);
+    if (fx < 0 || fx > sg.cols - 1 || fy < 0 || fy > sg.rows - 1) return NaN;
+
+    const c0 = Math.floor(fx);
+    const c1 = Math.min(sg.cols - 1, c0 + 1);
+    const r0 = Math.floor(fy);
+    const r1 = Math.min(sg.rows - 1, r0 + 1);
+    const tx = fx - c0;
+    const ty = fy - r0;
+
+    const z00 = sg.grid[r0 * sg.cols + c0];
+    const z10 = sg.grid[r0 * sg.cols + c1];
+    const z01 = sg.grid[r1 * sg.cols + c0];
+    const z11 = sg.grid[r1 * sg.cols + c1];
+
+    let sum = 0;
+    let wSum = 0;
+    const add = (z: number, w: number) => {
+      if (Number.isFinite(z) && w > 0) {
+        sum += z * w;
+        wSum += w;
+      }
+    };
+    add(z00, (1 - tx) * (1 - ty));
+    add(z10, tx * (1 - ty));
+    add(z01, (1 - tx) * ty);
+    add(z11, tx * ty);
+
+    return wSum > 0 ? sum / wSum : NaN;
+  }
+
+  private restoreMouthPositions(): void {
+    for (const entry of this.mouthSnapEntries) {
+      const posAttr = entry.mesh.geometry.getAttribute('position');
+      if (!posAttr) continue;
+      (posAttr.array as Float32Array).set(entry.origPositions);
+      posAttr.needsUpdate = true;
+    }
+    this.lastAppliedMouthScale = Number.NaN;
+    if (this.mouthDebugWire) {
+      this.mouthDebugWire.scale.set(1, 1, 1);
+    }
+  }
+
+  private applyMouthSurfaceScale(mouthScale: number): void {
+    if (Math.abs(mouthScale - this.lastAppliedMouthScale) < 0.0005) return;
+    this.lastAppliedMouthScale = mouthScale;
+
+    for (const entry of this.mouthSnapEntries) {
+      const posAttr = entry.mesh.geometry.getAttribute('position');
+      if (!posAttr) continue;
+      const arr = posAttr.array as Float32Array;
+      const orig = entry.origPositions;
+      const origSurf = entry.origSurfaceZ;
+      const vertCount = origSurf.length;
+
+      for (let i = 0; i < vertCount; i++) {
+        const base = i * 3;
+        const ox = orig[base];
+        const oy = orig[base + 1];
+        const oz = orig[base + 2];
+        const ny = this.mouthPivotY + (oy - this.mouthPivotY) * mouthScale;
+        const sNew = this.sampleHeadFrontZ(ox, ny);
+        const sOrig = origSurf[i];
+        let nz = oz;
+        if (Number.isFinite(sNew)) {
+          if (Number.isFinite(sOrig)) {
+            nz = Math.max(oz + (sNew - sOrig), sNew + MOUTH_MIN_CLEARANCE);
+          } else {
+            nz = Math.max(oz, sNew + MOUTH_MIN_CLEARANCE);
+          }
+        }
+        arr[base] = ox;
+        arr[base + 1] = ny;
+        arr[base + 2] = nz;
+      }
+
+      posAttr.needsUpdate = true;
+    }
+
+    if (this.mouthDebugWire) {
+      this.mouthDebugWire.scale.set(1, mouthScale, 1);
+    }
   }
 
   private addDebugWireframe(
     pivot: THREE.Group,
     combinedBox: THREE.Box3,
     color: number
-  ): void {
-    if (combinedBox.isEmpty()) return;
+  ): THREE.LineSegments | null {
+    if (combinedBox.isEmpty()) return null;
     const size = combinedBox.getSize(new THREE.Vector3());
     const center = combinedBox.getCenter(new THREE.Vector3());
     const pad = 0.008;
@@ -554,15 +797,26 @@ export class ProceduralFaceRig {
     wire.userData.ignorePick = true;
     pivot.add(wire);
     this.debugWireframes.push(wire);
+    return wire;
   }
 
   private rebuildIslandPivots(): void {
+    this.restoreMouthPositions();
+    this.mouthSnapEntries = [];
+    this.mouthSurfaceGrid = null;
     this.clearDebugWireframes();
 
-    // Detach all feature island meshes first
-    for (const mesh of this.islandMeshes.values()) {
+    // Detach all feature island meshes and restore pristine positions & base material
+    for (const [id, mesh] of this.islandMeshes.entries()) {
       mesh.removeFromParent();
       mesh.position.set(0, 0, 0);
+      mesh.material = this.headMesh.material;
+      const orig = this.origIslandPositions.get(id);
+      const posAttr = mesh.geometry.getAttribute('position');
+      if (orig && posAttr) {
+        (posAttr.array as Float32Array).set(orig);
+        posAttr.needsUpdate = true;
+      }
     }
 
     const leftSet = new Set(this.islandAssignment.leftIds);
@@ -574,7 +828,7 @@ export class ProceduralFaceRig {
       pivot: THREE.Group,
       pivotYMode: 'eye-lower' | 'center',
       color: number
-    ): THREE.Box3 => {
+    ): { box: THREE.Box3; wire: THREE.LineSegments | null } => {
       const box = new THREE.Box3();
       for (const id of ids) {
         const isl = this.islandMap.get(id);
@@ -584,7 +838,7 @@ export class ProceduralFaceRig {
       if (box.isEmpty()) {
         pivot.position.set(0, 0, 0);
         pivot.scale.set(1, 1, 1);
-        return box;
+        return { box, wire: null };
       }
 
       const center = box.getCenter(new THREE.Vector3());
@@ -601,19 +855,49 @@ export class ProceduralFaceRig {
         pivot.add(mesh);
       }
 
-      this.addDebugWireframe(pivot, box, color);
-      return box;
+      const wire = this.addDebugWireframe(pivot, box, color);
+      return { box, wire };
     };
 
     mountGroup(this.islandAssignment.leftIds, this.leftEyePivot, 'eye-lower', 0x38bdf8);
     mountGroup(this.islandAssignment.rightIds, this.rightEyePivot, 'eye-lower', 0x34d399);
-    const mouthBox = mountGroup(
+    const mouthRes = mountGroup(
       this.islandAssignment.mouthIds,
       this.mouthPivot,
       'center',
       0xfb7185
     );
-    this.mouthBaseZ = mouthBox.isEmpty() ? 0 : mouthBox.getCenter(new THREE.Vector3()).z;
+    this.mouthDebugWire = mouthRes.wire;
+
+    if (!mouthRes.box.isEmpty()) {
+      const mouthCenter = mouthRes.box.getCenter(new THREE.Vector3());
+      this.mouthBaseZ = mouthCenter.z;
+      this.mouthPivotY = mouthCenter.y;
+      this.mouthSurfaceGrid = this.buildHeadFrontSurfaceGrid(mouthRes.box);
+      const mouthMat = this.createMouthMaterial();
+
+      for (const id of this.islandAssignment.mouthIds) {
+        const mesh = this.islandMeshes.get(id);
+        const orig = this.origIslandPositions.get(id);
+        if (!mesh || !orig) continue;
+        mesh.material = mouthMat;
+        const vertCount = Math.floor(orig.length / 3);
+        const origSurfaceZ = new Float32Array(vertCount);
+        for (let i = 0; i < vertCount; i++) {
+          origSurfaceZ[i] = this.sampleHeadFrontZ(orig[i * 3], orig[i * 3 + 1]);
+        }
+        this.mouthSnapEntries.push({
+          mesh,
+          origPositions: orig,
+          origSurfaceZ,
+        });
+      }
+      this.lastAppliedMouthScale = Number.NaN;
+    } else {
+      this.disposeMouthClonedMaterials();
+      this.mouthBaseZ = 0;
+      this.mouthPivotY = 0;
+    }
 
     // Attach remaining islands untouched (eyebrows, accents, back details)
     for (const [id, mesh] of this.islandMeshes.entries()) {
@@ -818,6 +1102,7 @@ export class ProceduralFaceRig {
     return {
       intensity: this.intensity,
       restNarrow: this.restNarrow,
+      blinkMinScale: this.blinkMinScale,
     };
   }
 
@@ -827,6 +1112,7 @@ export class ProceduralFaceRig {
       ...existing,
       intensity: this.intensity,
       restNarrow: this.restNarrow,
+      blinkMinScale: this.blinkMinScale,
     };
 
     if (this.mode === '3d-islands') {
@@ -849,6 +1135,7 @@ export class ProceduralFaceRig {
     this.rightEyePivot.scale.set(1, 1, 1);
     this.mouthPivot.scale.set(1, 1, 1);
     this.mouthPivot.position.z = this.mouthBaseZ;
+    this.restoreMouthPositions();
   }
 
   public setEnabled(enabled: boolean): void {
@@ -895,6 +1182,12 @@ export class ProceduralFaceRig {
 
   public setRestNarrow(value: number, persist = true): void {
     this.restNarrow = THREE.MathUtils.clamp(value, 0, 1.0);
+    this.lastRenderSig = '';
+    if (persist) this.persistState();
+  }
+
+  public setBlinkMinScale(value: number, persist = true): void {
+    this.blinkMinScale = THREE.MathUtils.clamp(value, 0.1, 0.45);
     this.lastRenderSig = '';
     if (persist) this.persistState();
   }
@@ -1772,8 +2065,8 @@ export class ProceduralFaceRig {
 
     const bL = THREE.MathUtils.clamp(this.leftBlink * this.intensity, 0, 1.0);
     const bR = THREE.MathUtils.clamp(this.rightBlink * this.intensity, 0, 1.0);
-    const leftScale = THREE.MathUtils.lerp(1.0, 0.12, bL);
-    const rightScale = THREE.MathUtils.lerp(1.0, 0.12, bR);
+    const leftScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bL);
+    const rightScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bR);
 
     const restScale = THREE.MathUtils.clamp(1.0 - this.restNarrow, 0.25, 1.0);
     const maxTalkScale = THREE.MathUtils.clamp(1.0 + 0.22 * this.intensity, 1.05, 1.35);
@@ -1782,9 +2075,9 @@ export class ProceduralFaceRig {
     if (this.mode === '3d-islands') {
       this.leftEyePivot.scale.set(1, leftScale, 1);
       this.rightEyePivot.scale.set(1, rightScale, 1);
-      this.mouthPivot.scale.set(1, mouthScale, 1);
-      this.mouthPivot.position.z =
-        this.mouthBaseZ + Math.max(0, mouthScale - 1.0) * 0.012;
+      this.mouthPivot.scale.set(1, 1, 1);
+      this.mouthPivot.position.z = this.mouthBaseZ;
+      this.applyMouthSurfaceScale(mouthScale);
     } else {
       this.renderCanvas(leftScale, rightScale, mouthScale, this.showBoxes);
     }
@@ -1797,11 +2090,15 @@ export class ProceduralFaceRig {
     if (this.mode === '3d-islands') {
       this.clearDebugWireframes();
       this.resetIslandPivotsNeutral();
+      this.disposeMouthClonedMaterials();
+      this.mouthSnapEntries = [];
+      this.mouthSurfaceGrid = null;
       for (const isl of this.islandMap.values()) {
         isl.geometry.dispose();
       }
       this.islandMap.clear();
       this.islandMeshes.clear();
+      this.origIslandPositions.clear();
       this.staticIslandsGroup.removeFromParent();
       this.leftEyePivot.removeFromParent();
       this.rightEyePivot.removeFromParent();

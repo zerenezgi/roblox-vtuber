@@ -201,6 +201,22 @@ app.innerHTML = `
         />
       </div>
 
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="blink-min-slider">Closed Eye</label>
+          <span id="blink-min-value" class="mono">24%</span>
+        </div>
+        <input
+          id="blink-min-slider"
+          class="slider"
+          type="range"
+          min="0.10"
+          max="0.45"
+          step="0.02"
+          value="0.24"
+        />
+      </div>
+
       <div class="parts-actions">
         <button id="face-test-blink-btn" class="mini-btn mini-btn-tall" type="button">Test Blink</button>
         <button id="face-test-talk-btn" class="mini-btn mini-btn-tall" type="button">Test Talk</button>
@@ -376,6 +392,8 @@ const faceIntensitySlider = document.querySelector<HTMLInputElement>('#face-inte
 const faceIntensityValue = document.querySelector<HTMLSpanElement>('#face-intensity-value')!;
 const mouthNarrowSlider = document.querySelector<HTMLInputElement>('#mouth-narrow-slider')!;
 const mouthNarrowValue = document.querySelector<HTMLSpanElement>('#mouth-narrow-value')!;
+const blinkMinSlider = document.querySelector<HTMLInputElement>('#blink-min-slider')!;
+const blinkMinValue = document.querySelector<HTMLSpanElement>('#blink-min-value')!;
 const faceTestBlinkBtn = document.querySelector<HTMLButtonElement>('#face-test-blink-btn')!;
 const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
 
@@ -818,6 +836,8 @@ form.addEventListener('submit', async (event) => {
       faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
       mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
       mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
+      blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
+      blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
       activeFaceRig = faceRig;
       const initialAnchors = faceRig.getAnchors();
       updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
@@ -1000,6 +1020,12 @@ mouthNarrowSlider.addEventListener('input', () => {
   const val = Number.parseFloat(mouthNarrowSlider.value);
   mouthNarrowValue.textContent = `${Math.round(val * 100)}%`;
   activeFaceRig?.setRestNarrow(val);
+});
+
+blinkMinSlider.addEventListener('input', () => {
+  const val = Number.parseFloat(blinkMinSlider.value);
+  blinkMinValue.textContent = `${Math.round(val * 100)}%`;
+  activeFaceRig?.setBlinkMinScale(val);
 });
 
 faceTestBlinkBtn.addEventListener('pointerdown', () => {
