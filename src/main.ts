@@ -374,9 +374,10 @@ function runControlMode(): void {
                 <div id="info-display-name" class="info-display">—</div>
                 <div id="info-username" class="info-handle">@—</div>
               </div>
+              <span id="info-type" class="pill">—</span>
             </div>
-            <p id="r15-tip" class="r15-tip" hidden>
-              Tip: Neutral profile pose works best for R15.
+            <p id="r15-tip" class="r15-tip">
+              Tip: Neutral pose recommended for R15 avatars (R6 works naturally).
             </p>
           </div>
         </section>
@@ -708,7 +709,7 @@ function runControlMode(): void {
   const infoAvatarFallback = document.querySelector<SVGSVGElement>('#info-avatar-fallback')!;
   const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-name')!;
   const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
-  const r15Tip = document.querySelector<HTMLParagraphElement>('#r15-tip')!;
+  const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
 
   const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
   const webcamVideo = document.querySelector<HTMLVideoElement>('#webcam-video')!;
@@ -1632,11 +1633,11 @@ function runControlMode(): void {
 
       infoDisplayName.textContent = result.user.displayName;
       infoUsername.textContent = `@${result.user.name}`;
+      infoType.textContent = result.avatarType;
       infoAvatarImg.hidden = true;
       infoAvatarFallback.style.display = '';
       infoAvatarImg.alt = `${result.user.displayName} avatar headshot`;
       infoAvatarImg.src = `/api/roblox/avatar-headshot?userId=${result.user.id}`;
-      r15Tip.hidden = result.avatarType.toUpperCase() !== 'R15';
       avatarInfo.hidden = false;
 
       usernameInput.value = result.user.name;
