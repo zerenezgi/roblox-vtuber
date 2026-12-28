@@ -6,10 +6,17 @@ import type { AvatarFetchPayload, LoadedAvatarResult, MeshGroupInfo } from './ty
 
 const HASH_RESOURCE_PATH = '/api/roblox/hash/';
 
+type RgbTuple = [number, number, number];
+
+function clamp01(value: number): number {
+  return Math.min(1, Math.max(0, value));
+}
+
 /**
  * Cleans up Roblox MTL quirks before Three.js MTLLoader parses it:
- * - Records `map_Kd` refs per material and strips them so textures can be preloaded
- *   tolerantly (skipping any 403/404 texture without aborting the avatar load).
+ * - Records `map_Kd` refs, `Kd` diffuse colors, and `rbx_alphamode overlay` flags
+ *   per material so transparent RGBA face/body decals can be composited cleanly over
+ *   their base skin color instead of turning black in opaque WebGL materials.
  * - Removes `map_d` entries (Roblox uses RGBA diffuse PNGs; Three.js treats `map_d`
  *   as grayscale luminance alpha, which breaks opaque avatars).
  * - Removes redundant `map_Ka` entries so ambient maps do not tint or darken textures.
@@ -17,10 +24,14 @@ const HASH_RESOURCE_PATH = '/api/roblox/hash/';
 function preprocessRobloxMtl(mtlText: string): {
   cleanedMtl: string;
   materialTextures: Map<string, string>;
+  materialKd: Map<string, RgbTuple>;
+  materialOverlay: Set<string>;
 } {
   const lines = mtlText.split(/\r?\n/);
   const output: string[] = [];
   const materialTextures = new Map<string, string>();
+  const materialKd = new Map<string, RgbTuple>();
+  const materialOverlay = new Set<string>();
   let currentMaterial: string | null = null;
   let currentMapKd: string | null = null;
 
@@ -31,6 +42,28 @@ function preprocessRobloxMtl(mtlText: string): {
       currentMaterial = trimmed.slice('newmtl '.length).trim();
       currentMapKd = null;
       output.push(line);
+      continue;
+    }
+
+    if (trimmed.startsWith('Kd ') && currentMaterial) {
+      const parts = trimmed.split(/\s+/);
+      if (parts.length >= 4) {
+        const r = Number.parseFloat(parts[1]);
+        const g = Number.parseFloat(parts[2]);
+        const b = Number.parseFloat(parts[3]);
+        if (Number.isFinite(r) && Number.isFinite(g) && Number.isFinite(b)) {
+          materialKd.set(currentMaterial, [clamp01(r), clamp01(g), clamp01(b)]);
+        }
+      }
+      output.push(line);
+      continue;
+    }
+
+    if (/^rbx_alphamode\b/i.test(trimmed)) {
+      if (currentMaterial && /^rbx_alphamode\s+overlay\b/i.test(trimmed)) {
+        materialOverlay.add(currentMaterial);
+      }
+      output.push(`# stripped ${trimmed}`);
       continue;
     }
 
@@ -68,7 +101,7 @@ function preprocessRobloxMtl(mtlText: string): {
     output.push(line);
   }
 
-  return { cleanedMtl: output.join('\n'), materialTextures };
+  return { cleanedMtl: output.join('\n'), materialTextures, materialKd, materialOverlay };
 }
 
 function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
@@ -90,9 +123,9 @@ function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
 
 async function preloadAvatarTextures(
   materialTextures: Map<string, string>
-): Promise<Map<string, THREE.Texture>> {
+): Promise<Map<string, HTMLImageElement>> {
   const uniqueRefs = Array.from(new Set(materialTextures.values()));
-  const loaded = new Map<string, THREE.Texture>();
+  const loaded = new Map<string, HTMLImageElement>();
 
   await Promise.all(
     uniqueRefs.map(async (ref) => {
@@ -108,11 +141,7 @@ async function preloadAvatarTextures(
         }
         const blob = await res.blob();
         const img = await loadImageFromBlob(blob);
-        const tex = new THREE.Texture(img);
-        tex.colorSpace = THREE.SRGBColorSpace;
-        tex.flipY = true;
-        tex.needsUpdate = true;
-        loaded.set(ref, tex);
+        loaded.set(ref, img);
       } catch (err) {
         console.warn(`[avatar-loader] Skipping failed texture: ${ref}`, err);
       }
@@ -120,6 +149,81 @@ async function preloadAvatarTextures(
   );
 
   return loaded;
+}
+
+function hasTransparentPixels(img: HTMLImageElement): boolean {
+  try {
+    const sampleSize = 64;
+    const canvas = document.createElement('canvas');
+    canvas.width = sampleSize;
+    canvas.height = sampleSize;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.clearRect(0, 0, sampleSize, sampleSize);
+    ctx.drawImage(img, 0, 0, sampleSize, sampleSize);
+    const data = ctx.getImageData(0, 0, sampleSize, sampleSize).data;
+    let transparentCount = 0;
+    const totalPixels = sampleSize * sampleSize;
+    for (let i = 3; i < data.length; i += 4) {
+      if (data[i] < 250) {
+        transparentCount++;
+      }
+    }
+    return transparentCount >= Math.ceil(totalPixels * 0.01);
+  } catch {
+    return false;
+  }
+}
+
+function resolveOverlayBaseRgb(
+  matName: string,
+  materialKd: Map<string, RgbTuple>
+): RgbTuple {
+  const own = materialKd.get(matName);
+  if (own && own[0] + own[1] + own[2] >= 0.08) {
+    return own;
+  }
+
+  let firstNonBlackPlayer: RgbTuple | null = null;
+  for (const [name, kd] of materialKd.entries()) {
+    if (/^handle/i.test(name)) continue;
+    const sum = kd[0] + kd[1] + kd[2];
+    if (sum < 0.08) continue;
+    if (!firstNonBlackPlayer) {
+      firstNonBlackPlayer = kd;
+    }
+    const isPureWhite = kd[0] > 0.985 && kd[1] > 0.985 && kd[2] > 0.985;
+    if (!isPureWhite) {
+      return kd;
+    }
+  }
+
+  return firstNonBlackPlayer ?? [0.9, 0.78, 0.71];
+}
+
+function compositeOverBaseColor(
+  img: HTMLImageElement,
+  rgb: RgbTuple
+): THREE.CanvasTexture {
+  const w = Math.max(1, img.naturalWidth || img.width || 1);
+  const h = Math.max(1, img.naturalHeight || img.height || 1);
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const r = Math.round(rgb[0] * 255);
+    const g = Math.round(rgb[1] * 255);
+    const b = Math.round(rgb[2] * 255);
+    ctx.fillStyle = `rgb(${r}, ${g}, ${b})`;
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.flipY = true;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function configureAvatarMaterial(mat: THREE.Material): void {
@@ -153,7 +257,8 @@ function configureAvatarMaterial(mat: THREE.Material): void {
 export async function loadAvatarFromPayload(
   payload: AvatarFetchPayload
 ): Promise<LoadedAvatarResult> {
-  const { cleanedMtl, materialTextures } = preprocessRobloxMtl(payload.mtlText);
+  const { cleanedMtl, materialTextures, materialKd, materialOverlay } =
+    preprocessRobloxMtl(payload.mtlText);
 
   const mtlLoader = new MTLLoader();
   mtlLoader.setCrossOrigin('anonymous');
@@ -162,16 +267,41 @@ export async function loadAvatarFromPayload(
   const materials = mtlLoader.parse(cleanedMtl, HASH_RESOURCE_PATH);
   materials.preload();
 
-  const textureMap = await preloadAvatarTextures(materialTextures);
+  const loadedImages = await preloadAvatarTextures(materialTextures);
+  const plainTextures = new Map<string, THREE.Texture>();
+  const transparencyCache = new Map<string, boolean>();
+
   for (const [matName, texRef] of materialTextures.entries()) {
-    const tex = textureMap.get(texRef);
+    const img = loadedImages.get(texRef);
     const mat = materials.materials[matName];
-    if (!tex || !mat) continue;
+    if (!img || !mat) continue;
     if (
       mat instanceof THREE.MeshPhongMaterial ||
       mat instanceof THREE.MeshStandardMaterial
     ) {
-      mat.map = tex;
+      let isTransparent = transparencyCache.get(texRef);
+      if (isTransparent === undefined) {
+        isTransparent = hasTransparentPixels(img);
+        transparencyCache.set(texRef, isTransparent);
+      }
+
+      const isOverlayMat = materialOverlay.has(matName);
+      const isBodyOrHeadMat = !/^handle/i.test(matName);
+
+      if ((isOverlayMat || isBodyOrHeadMat) && isTransparent) {
+        const baseRgb = resolveOverlayBaseRgb(matName, materialKd);
+        mat.map = compositeOverBaseColor(img, baseRgb);
+      } else {
+        let tex = plainTextures.get(texRef);
+        if (!tex) {
+          tex = new THREE.Texture(img);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.flipY = true;
+          tex.needsUpdate = true;
+          plainTextures.set(texRef, tex);
+        }
+        mat.map = tex;
+      }
       mat.needsUpdate = true;
     }
   }

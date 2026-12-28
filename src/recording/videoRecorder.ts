@@ -17,17 +17,21 @@ function formatDuration(totalSeconds: number): string {
 function pickSupportedMimeType(hasAudio: boolean, preferAlpha: boolean): string {
   if (typeof MediaRecorder === 'undefined') return '';
 
+  const mp4Candidates = hasAudio
+    ? [
+        'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
+        'video/mp4;codecs=avc1,mp4a.40.2',
+        'video/mp4',
+      ]
+    : ['video/mp4;codecs=avc1.42E01E', 'video/mp4;codecs=avc1', 'video/mp4'];
+
   const webmCandidates = hasAudio
     ? ['video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm']
     : ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'];
 
-  const mp4Candidates = hasAudio
-    ? ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4']
-    : ['video/mp4;codecs=avc1.42E01E', 'video/mp4'];
-
   const candidates = preferAlpha
     ? [...webmCandidates, ...mp4Candidates]
-    : [...webmCandidates, ...mp4Candidates];
+    : [...mp4Candidates, ...webmCandidates];
 
   for (const mime of candidates) {
     if (MediaRecorder.isTypeSupported(mime)) {
