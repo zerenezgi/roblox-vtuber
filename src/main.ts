@@ -27,9 +27,7 @@ import {
   type SyncStatePacket,
 } from './sync/syncClient';
 import { FaceTracker } from './tracking/faceTracker';
-import { ArmTracker } from './tracking/armTracker';
 import { MicTracker } from './tracking/micTracker';
-import type { PartAssignment } from './roblox/types';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) {
@@ -58,17 +56,18 @@ function runOverlayMode(): void {
   let loadSeq = 0;
   let pendingState: SyncStatePacket | null = null;
   let latestFrame: SyncFramePacket | null = null;
+  let idleSwayEnabled = true;
 
   const applyStateToLoadedAvatar = (state: SyncStatePacket): void => {
     viewer.setLightingPreset(state.lightingPreset);
     viewer.setBrightness(state.brightness);
     viewer.setCameraPose(state.camera);
+    idleSwayEnabled = state.idleSway ?? true;
 
     if (activeRig) {
       if (Math.abs(activeRig.getNeckRatio() - state.neckRatio) > 0.001) {
         activeRig.setNeckRatio(state.neckRatio);
       }
-      activeRig.setOverrides(state.partOverrides);
     }
 
     if (activeFaceRig) {
@@ -129,6 +128,7 @@ function runOverlayMode(): void {
       pendingState = state;
       viewer.setLightingPreset(state.lightingPreset);
       viewer.setBrightness(state.brightness);
+      idleSwayEnabled = state.idleSway ?? true;
 
       const nextUser = state.username.trim().toLowerCase();
       if (!nextUser) return;
@@ -153,9 +153,7 @@ function runOverlayMode(): void {
           smoothing: latestFrame.smoothing,
           speakingLevel: latestFrame.speaking,
           idleEnabled: latestFrame.idleEnabled,
-          armTrackingEnabled: Boolean(latestFrame.armTracking),
-          targetLeftArm: latestFrame.armL,
-          targetRightArm: latestFrame.armR,
+          swayEnabled: latestFrame.swayEnabled ?? idleSwayEnabled,
         });
       } else {
         activeRig.update(dt, {
@@ -165,6 +163,7 @@ function runOverlayMode(): void {
           smoothing: 0.4,
           speakingLevel: 0,
           idleEnabled: true,
+          swayEnabled: idleSwayEnabled,
         });
       }
     }
@@ -205,25 +204,6 @@ function runControlMode(): void {
     <video id="webcam-video" class="preview-video mirrored" autoplay playsinline muted></video>
     <canvas id="webcam-overlay" class="preview-overlay" width="208" height="156"></canvas>
     <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview">×</button>
-  </div>
-
-  <div id="part-hover-tooltip" class="part-tooltip" hidden>
-    <span id="part-hover-name" class="part-tooltip-name mono"></span>
-    <span id="part-hover-badge" class="part-badge"></span>
-  </div>
-
-  <div id="part-popover" class="part-popover" hidden>
-    <div class="part-popover-head">
-      <span id="part-popover-name" class="part-popover-name mono"></span>
-      <span id="part-popover-badge" class="part-badge"></span>
-    </div>
-    <div class="part-popover-actions">
-      <button class="part-pop-btn" type="button" data-assign-part="head">Head</button>
-      <button class="part-pop-btn" type="button" data-assign-part="body">Body</button>
-      <button class="part-pop-btn" type="button" data-assign-part="leftArm">Left Arm</button>
-      <button class="part-pop-btn" type="button" data-assign-part="rightArm">Right Arm</button>
-      <button class="part-pop-btn part-pop-hide" type="button" data-assign-part="hidden">Hide</button>
-    </div>
   </div>
 
   <aside id="control-panel" class="panel">
@@ -295,10 +275,10 @@ function runControlMode(): void {
       </div>
 
       <div class="section-head">
-        <span class="slider-label">Arm Tracking</span>
-        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Arm tracking toggle">
-          <button class="seg-btn seg-btn-mini" type="button" data-arm-mode="on">On</button>
-          <button class="seg-btn seg-btn-mini active" type="button" data-arm-mode="off">Off</button>
+        <span class="slider-label">Idle Sway</span>
+        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Idle sway toggle">
+          <button class="seg-btn seg-btn-mini active" type="button" data-sway-mode="on">On</button>
+          <button class="seg-btn seg-btn-mini" type="button" data-sway-mode="off">Off</button>
         </div>
       </div>
 
@@ -436,14 +416,9 @@ function runControlMode(): void {
     <section id="rig-section" class="section" hidden>
       <div class="section-head">
         <span class="label">Segmentation</span>
-        <div class="section-head-actions">
-          <button id="edit-parts-btn" class="mini-btn" type="button" aria-pressed="false">
-            Edit Parts
-          </button>
-          <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
-            Guide
-          </button>
-        </div>
+        <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
+          Guide
+        </button>
       </div>
       <div class="slider-row">
         <div class="slider-header">
@@ -460,19 +435,6 @@ function runControlMode(): void {
           value="0.72"
         />
       </div>
-
-      <details id="parts-details" class="collapsible">
-        <summary class="collapsible-summary">
-          <span>Part Assignment</span>
-          <span id="parts-summary" class="summary-pill mono">0H · 0B</span>
-        </summary>
-        <div class="collapsible-body">
-          <button id="reset-parts-btn" class="mini-btn mini-btn-tall" type="button">
-            Reset Parts
-          </button>
-          <div id="parts-list" class="parts-list"></div>
-        </div>
-      </details>
 
       <details id="head-test-details" class="collapsible">
         <summary class="collapsible-summary">
@@ -589,6 +551,9 @@ function runControlMode(): void {
   const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
   const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
   const previewBtn = document.querySelector<HTMLButtonElement>('#preview-btn')!;
+  const swayModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-sway-mode]')
+  );
   const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
   const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
@@ -625,23 +590,9 @@ function runControlMode(): void {
   const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
 
   const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
-  const editPartsBtn = document.querySelector<HTMLButtonElement>('#edit-parts-btn')!;
   const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
   const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
   const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
-  const partsSummary = document.querySelector<HTMLSpanElement>('#parts-summary')!;
-  const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
-  const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
-
-  const partHoverTooltip = document.querySelector<HTMLDivElement>('#part-hover-tooltip')!;
-  const partHoverName = document.querySelector<HTMLSpanElement>('#part-hover-name')!;
-  const partHoverBadge = document.querySelector<HTMLSpanElement>('#part-hover-badge')!;
-  const partPopover = document.querySelector<HTMLDivElement>('#part-popover')!;
-  const partPopoverName = document.querySelector<HTMLSpanElement>('#part-popover-name')!;
-  const partPopoverBadge = document.querySelector<HTMLSpanElement>('#part-popover-badge')!;
-  const partPopoverButtons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('[data-assign-part]')
-  );
 
   const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
   const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
@@ -670,18 +621,14 @@ function runControlMode(): void {
   const appSettings = loadAppSettings();
   const viewer = new AvatarViewer(viewport);
   const faceTracker = new FaceTracker();
-  const armTracker = new ArmTracker();
   const micTracker = new MicTracker();
-  const armModeButtons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('[data-arm-mode]')
-  );
-  let armTrackingEnabled = false;
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
   let activeUsername = '';
   let activeCameraPreset: CameraPreset | null = 'bust';
   let faceRigEnabled = true;
+  let idleSwayEnabled = appSettings.idleSway;
   let showFaceBoxes = false;
   let activePinStep: 0 | 1 | 2 | 3 = 0;
   let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
@@ -701,8 +648,6 @@ function runControlMode(): void {
   let brightness = appSettings.brightness;
   let guideEnabled = false;
   let previewEnabled = appSettings.previewEnabled;
-  let editPartsEnabled = false;
-  let selectedEditPartName: string | null = null;
   let isLoading = false;
   let isStartingWebcam = false;
   let lastStatusUpdateMs = 0;
@@ -723,7 +668,7 @@ function runControlMode(): void {
       lightingPreset,
       brightness,
       neckRatio: activeRig.getNeckRatio(),
-      partOverrides: activeRig.getOverrides(),
+      idleSway: idleSwayEnabled,
       faceRigEnabled,
       faceRigSettings: activeFaceRig?.getSettings() ?? {
         intensity: 1,
@@ -780,7 +725,6 @@ function runControlMode(): void {
     }
     saveAvatarProfile(activeUsername, {
       neckRatio: activeRig.getNeckRatio(),
-      partOverrides: activeRig.getOverrides(),
       faceRigEnabled,
       cameraPreset: activeCameraPreset,
       cameraPose: viewer.getCameraPose(),
@@ -814,6 +758,13 @@ function runControlMode(): void {
     faceRigEnabled = enabled;
     for (const b of faceModeButtons) {
       b.classList.toggle('active', b.dataset.faceMode === (enabled ? 'on' : 'off'));
+    }
+  }
+
+  function syncSwayButtons(enabled: boolean): void {
+    idleSwayEnabled = enabled;
+    for (const b of swayModeButtons) {
+      b.classList.toggle('active', b.dataset.swayMode === (enabled ? 'on' : 'off'));
     }
   }
 
@@ -908,106 +859,6 @@ function runControlMode(): void {
       saveAppSettings(appSettings);
     }
     scheduleSyncState(80);
-  }
-
-  const PART_LABELS: Record<PartAssignment, string> = {
-    head: 'Head',
-    body: 'Body',
-    leftArm: 'Left Arm',
-    rightArm: 'Right Arm',
-    hidden: 'Hidden',
-  };
-
-  function closePartPopover(): void {
-    selectedEditPartName = null;
-    partPopover.hidden = true;
-    viewer.setSelectedHighlight(null);
-  }
-
-  function openPartPopover(partName: string, clientX: number, clientY: number): void {
-    if (!activeRig) return;
-    const info = activeRig.getPartInfo(partName);
-    if (!info) return;
-
-    selectedEditPartName = partName;
-    viewer.setSelectedHighlight(partName);
-    partHoverTooltip.hidden = true;
-
-    partPopoverName.textContent = partName;
-    partPopoverBadge.textContent = PART_LABELS[info.part];
-    partPopoverBadge.dataset.part = info.part;
-    for (const btn of partPopoverButtons) {
-      btn.classList.toggle('active', btn.dataset.assignPart === info.part);
-    }
-
-    partPopover.hidden = false;
-    const rect = partPopover.getBoundingClientRect();
-    const pad = 12;
-    let left = clientX + 12;
-    let top = clientY + 12;
-    if (left + rect.width + pad > window.innerWidth) {
-      left = Math.max(pad, clientX - rect.width - 12);
-    }
-    if (top + rect.height + pad > window.innerHeight) {
-      top = Math.max(pad, window.innerHeight - rect.height - pad);
-    }
-    partPopover.style.left = `${left}px`;
-    partPopover.style.top = `${top}px`;
-  }
-
-  function setEditPartsMode(enabled: boolean): void {
-    if (enabled && activePinStep > 0) {
-      cancelPinFace();
-    }
-    editPartsEnabled = enabled;
-    editPartsBtn.classList.toggle('active', enabled);
-    editPartsBtn.setAttribute('aria-pressed', String(enabled));
-
-    if (!enabled) {
-      partHoverTooltip.hidden = true;
-      closePartPopover();
-      viewer.setEditPartsMode(false);
-      return;
-    }
-
-    viewer.setEditPartsMode(true, {
-      onHover: ({ partName, clientX, clientY }) => {
-        if (!editPartsEnabled || !partName || !activeRig || !partPopover.hidden) {
-          partHoverTooltip.hidden = true;
-          return;
-        }
-        const info = activeRig.getPartInfo(partName);
-        if (!info) {
-          partHoverTooltip.hidden = true;
-          return;
-        }
-        partHoverName.textContent = partName;
-        partHoverBadge.textContent = PART_LABELS[info.part];
-        partHoverBadge.dataset.part = info.part;
-        partHoverTooltip.hidden = false;
-
-        const rect = partHoverTooltip.getBoundingClientRect();
-        const pad = 10;
-        let left = clientX + 14;
-        let top = clientY + 14;
-        if (left + rect.width + pad > window.innerWidth) {
-          left = Math.max(pad, clientX - rect.width - 14);
-        }
-        if (top + rect.height + pad > window.innerHeight) {
-          top = Math.max(pad, clientY - rect.height - 14);
-        }
-        partHoverTooltip.style.left = `${left}px`;
-        partHoverTooltip.style.top = `${top}px`;
-      },
-      onSelect: ({ partName, clientX, clientY }) => {
-        if (!editPartsEnabled) return;
-        if (!partName) {
-          closePartPopover();
-          return;
-        }
-        openPartPopover(partName, clientX, clientY);
-      },
-    });
   }
 
   function updateFaceSourcePill(source: FaceAnchors['source']): void {
@@ -1109,7 +960,6 @@ function runControlMode(): void {
       return;
     }
 
-    setEditPartsMode(false);
     activePinStep = 1;
     collectedPins = {};
     collectedIslandIds = {};
@@ -1272,59 +1122,7 @@ function runControlMode(): void {
 
   function syncRigUI(): void {
     if (!activeRig) return;
-
-    const parts = activeRig.getParts();
-    const headCount = parts.filter((p) => p.part === 'head').length;
-    const leftCount = parts.filter((p) => p.part === 'leftArm').length;
-    const rightCount = parts.filter((p) => p.part === 'rightArm').length;
-    const hiddenCount = parts.filter((p) => p.part === 'hidden').length;
-    const bodyCount = parts.length - headCount - leftCount - rightCount - hiddenCount;
-    partsSummary.textContent =
-      hiddenCount > 0
-        ? `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R · ${hiddenCount}X`
-        : `${headCount}H · ${bodyCount}B · ${leftCount}L · ${rightCount}R`;
-
     viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
-
-    partsList.innerHTML = '';
-    for (const part of parts) {
-      const row = document.createElement('div');
-      row.className = 'part-row';
-
-      const nameEl = document.createElement('span');
-      nameEl.className = 'part-name mono';
-      nameEl.title = `${part.name} (centerY: ${part.centerY})`;
-      nameEl.textContent = part.isOverridden ? `${part.name} *` : part.name;
-
-      const select = document.createElement('select');
-      select.className = 'part-select';
-      select.dataset.part = part.part;
-      const options: Array<{ value: PartAssignment; label: string }> = [
-        { value: 'head', label: 'Head' },
-        { value: 'body', label: 'Body' },
-        { value: 'leftArm', label: 'Left Arm' },
-        { value: 'rightArm', label: 'Right Arm' },
-        { value: 'hidden', label: 'Hidden' },
-      ];
-      for (const optDef of options) {
-        const opt = document.createElement('option');
-        opt.value = optDef.value;
-        opt.textContent = optDef.label;
-        if (optDef.value === part.part) opt.selected = true;
-        select.appendChild(opt);
-      }
-      select.addEventListener('change', () => {
-        if (!activeRig) return;
-        const nextPart = select.value as PartAssignment;
-        activeRig.setPartOverride(part.name, nextPart);
-        syncRigUI();
-        persistCurrentAvatarProfileImmediate();
-        pushSyncStateImmediate();
-      });
-
-      row.append(nameEl, select);
-      partsList.appendChild(row);
-    }
   }
 
   function updateManualLabels(): void {
@@ -1362,12 +1160,12 @@ function runControlMode(): void {
   setLightingMode(appSettings.lightingPreset, false);
   setBrightnessValue(appSettings.brightness, false);
   setBackgroundMode(appSettings.backgroundMode, false);
+  syncSwayButtons(appSettings.idleSway);
   smoothingRatio = appSettings.smoothing;
   smoothingSlider.value = String(Math.round(smoothingRatio * 100));
   smoothingValue.textContent = `${Math.round(smoothingRatio * 100)}%`;
 
   faceTracker.setMirror(appSettings.mirror);
-  armTracker.setMirror(appSettings.mirror);
   mirrorBtn.classList.toggle('active', appSettings.mirror);
   mirrorBtn.setAttribute('aria-pressed', String(appSettings.mirror));
   webcamVideo.classList.toggle('mirrored', appSettings.mirror);
@@ -1428,10 +1226,6 @@ function runControlMode(): void {
     }
 
     const pinning = activePinStep > 0;
-    const armState =
-      faceTracker.isActive() && armTrackingEnabled && armTracker.isReady() && !pinning
-        ? armTracker.processFrame(webcamVideo, webcamOverlay, previewVisible)
-        : null;
     const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : manualYaw;
     const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : manualPitch;
     const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
@@ -1447,9 +1241,7 @@ function runControlMode(): void {
         smoothing: effSmoothing,
         speakingLevel: effSpeaking,
         idleEnabled: effIdle,
-        armTrackingEnabled: armState !== null,
-        targetLeftArm: armState?.left,
-        targetRightArm: armState?.right,
+        swayEnabled: idleSwayEnabled,
       });
     }
 
@@ -1480,12 +1272,10 @@ function runControlMode(): void {
         smoothing: effSmoothing,
         speaking: effSpeaking,
         idleEnabled: effIdle,
+        swayEnabled: idleSwayEnabled,
         blinkL: anim.blinkL,
         blinkR: anim.blinkR,
         mouthOpen: anim.mouthOpen,
-        armTracking: armState !== null,
-        armL: armState?.left ?? { x: 0, y: -1, z: 0 },
-        armR: armState?.right ?? { x: 0, y: -1, z: 0 },
       });
     }
   });
@@ -1529,12 +1319,8 @@ function runControlMode(): void {
       activeUsername = result.user.name;
       activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
 
-      // Restore per-avatar segmentation & overrides
       const neckRatio = profile?.neckRatio ?? 0.72;
       activeRig.setNeckRatio(neckRatio);
-      if (profile?.partOverrides) {
-        activeRig.setOverrides(profile.partOverrides);
-      }
       neckSlider.value = neckRatio.toFixed(2);
       neckValue.textContent = `${Math.round(neckRatio * 100)}%`;
 
@@ -1570,7 +1356,6 @@ function runControlMode(): void {
         faceSection.hidden = true;
       }
 
-      setEditPartsMode(false);
       resetHeadRotationUI();
       syncRigUI();
       syncManualTestState();
@@ -1610,7 +1395,6 @@ function runControlMode(): void {
 
     if (faceTracker.isActive()) {
       faceTracker.stop();
-      armTracker.setEnabled(false);
       webcamBtn.textContent = 'Start Webcam';
       webcamBtn.classList.remove('btn-active');
       calibrateBtn.disabled = true;
@@ -1627,30 +1411,13 @@ function runControlMode(): void {
       await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
         setStatus(msg, 'loading');
       });
-      if (armTrackingEnabled) {
-        try {
-          await armTracker.enable((msg) => setStatus(msg, 'loading'));
-        } catch (armErr) {
-          console.warn('[arm-tracker] Failed to initialize Pose Landmarker:', armErr);
-          armTrackingEnabled = false;
-          for (const b of armModeButtons) {
-            b.classList.toggle('active', b.dataset.armMode === 'off');
-          }
-          setStatus('Webcam active, but Pose model failed to load.', 'error');
-        }
-      }
       webcamBtn.textContent = 'Stop Webcam';
       webcamBtn.classList.add('btn-active');
       calibrateBtn.disabled = false;
       syncPreviewVisibility();
       syncManualTestState();
       updateTrackingStatusBadge(0, faceTracker.getState().delegate);
-      setStatus(
-        armTrackingEnabled
-          ? 'Webcam and arm tracking active. Click Calibrate to set neutral pose.'
-          : 'Webcam tracking active. Look straight and click Calibrate if needed.',
-        'ok'
-      );
+      setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start webcam.';
       setStatus(message, 'error');
@@ -1665,65 +1432,18 @@ function runControlMode(): void {
 
   calibrateBtn.addEventListener('click', () => {
     faceTracker.calibrate();
-    if (armTrackingEnabled && armTracker.isEnabled()) {
-      armTracker.calibrate();
-    }
-    setStatus(
-      armTrackingEnabled
-        ? 'Neutral head and arm pose calibrated.'
-        : 'Neutral head pose calibrated.',
-      'ok'
-    );
+    setStatus('Neutral head pose calibrated.', 'ok');
   });
 
   mirrorBtn.addEventListener('click', () => {
     const next = !faceTracker.isMirror();
     faceTracker.setMirror(next);
-    armTracker.setMirror(next);
     mirrorBtn.classList.toggle('active', next);
     mirrorBtn.setAttribute('aria-pressed', String(next));
     webcamVideo.classList.toggle('mirrored', next);
     appSettings.mirror = next;
     saveAppSettings(appSettings);
   });
-
-  for (const btn of armModeButtons) {
-    btn.addEventListener('click', async () => {
-      const next = btn.dataset.armMode === 'on';
-      if (next === armTrackingEnabled && (!next || !faceTracker.isActive() || armTracker.isReady())) {
-        return;
-      }
-
-      armTrackingEnabled = next;
-      for (const b of armModeButtons) {
-        b.classList.toggle('active', b.dataset.armMode === (next ? 'on' : 'off'));
-      }
-
-      if (!next) {
-        armTracker.setEnabled(false);
-        setStatus('Arm tracking off — arms returning to rest pose.', 'ok');
-        return;
-      }
-
-      if (!faceTracker.isActive()) {
-        setStatus('Arm tracking enabled — start webcam to track arms.', 'ok');
-        return;
-      }
-
-      try {
-        await armTracker.enable((msg) => setStatus(msg, 'loading'));
-        setStatus('Arm tracking active (Pose Lite). Click Calibrate to set neutral arms.', 'ok');
-      } catch (err) {
-        armTrackingEnabled = false;
-        armTracker.setEnabled(false);
-        for (const b of armModeButtons) {
-          b.classList.toggle('active', b.dataset.armMode === 'off');
-        }
-        const message = err instanceof Error ? err.message : 'Failed to load Pose Landmarker.';
-        setStatus(message, 'error');
-      }
-    });
-  }
 
   function setPreviewEnabled(enabled: boolean): void {
     previewEnabled = enabled;
@@ -1736,6 +1456,16 @@ function runControlMode(): void {
 
   previewBtn.addEventListener('click', () => setPreviewEnabled(!previewEnabled));
   previewCloseBtn.addEventListener('click', () => setPreviewEnabled(false));
+
+  for (const btn of swayModeButtons) {
+    btn.addEventListener('click', () => {
+      const next = btn.dataset.swayMode === 'on';
+      syncSwayButtons(next);
+      appSettings.idleSway = next;
+      saveAppSettings(appSettings);
+      pushSyncStateImmediate();
+    });
+  }
 
   smoothingSlider.addEventListener('input', () => {
     const pct = Number.parseFloat(smoothingSlider.value);
@@ -1968,31 +1698,6 @@ function runControlMode(): void {
     scheduleSyncState(80);
   });
 
-  editPartsBtn.addEventListener('click', () => {
-    setEditPartsMode(!editPartsEnabled);
-  });
-
-  for (const btn of partPopoverButtons) {
-    btn.addEventListener('click', () => {
-      const part = btn.dataset.assignPart as PartAssignment | undefined;
-      if (!part || !activeRig || !selectedEditPartName) return;
-      activeRig.setPartOverride(selectedEditPartName, part);
-      syncRigUI();
-      persistCurrentAvatarProfileImmediate();
-      pushSyncStateImmediate();
-      closePartPopover();
-    });
-  }
-
-  resetPartsBtn.addEventListener('click', () => {
-    if (!activeRig) return;
-    closePartPopover();
-    activeRig.resetOverrides();
-    syncRigUI();
-    persistCurrentAvatarProfileImmediate();
-    pushSyncStateImmediate();
-  });
-
   yawSlider.addEventListener('input', updateManualLabels);
   pitchSlider.addEventListener('input', updateManualLabels);
   rollSlider.addEventListener('input', updateManualLabels);
@@ -2053,15 +1758,9 @@ function runControlMode(): void {
   showPanelBtn.addEventListener('click', () => setPanelVisible(true));
 
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') {
-      if (activePinStep > 0) {
-        cancelPinFace();
-        return;
-      }
-      if (editPartsEnabled) {
-        setEditPartsMode(false);
-        return;
-      }
+    if (event.key === 'Escape' && activePinStep > 0) {
+      cancelPinFace();
+      return;
     }
     const target = event.target as HTMLElement | null;
     if (
@@ -2079,7 +1778,6 @@ function runControlMode(): void {
     cancelPinFace();
     controlSync.dispose();
     activeFaceRig?.dispose();
-    armTracker.dispose();
     faceTracker.stop();
     micTracker.stop();
     viewer.dispose();

@@ -56,12 +56,10 @@ export interface MeshGroupInfo {
   height: number;
 }
 
-export type PartAssignment = 'head' | 'body' | 'leftArm' | 'rightArm' | 'hidden';
+export type PartAssignment = 'head' | 'body';
 
 export interface RigPartInfo extends MeshGroupInfo {
-  autoPart: PartAssignment;
   part: PartAssignment;
-  isOverridden: boolean;
 }
 
 export interface LoadedAvatarResult {

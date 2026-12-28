@@ -3,7 +3,6 @@ import type {
   FaceRigMode,
   FaceRigSettings,
 } from '../roblox/faceRig';
-import type { PartAssignment } from '../roblox/types';
 import type { CameraPose, LightingPreset } from '../scene/viewer';
 
 export interface SyncStatePacket {
@@ -11,7 +10,7 @@ export interface SyncStatePacket {
   lightingPreset: LightingPreset;
   brightness: number;
   neckRatio: number;
-  partOverrides: Record<string, PartAssignment>;
+  idleSway: boolean;
   faceRigEnabled: boolean;
   faceRigSettings: FaceRigSettings;
   faceMode?: FaceRigMode;
@@ -35,12 +34,10 @@ export interface SyncFramePacket {
   smoothing: number;
   speaking: number;
   idleEnabled: boolean;
+  swayEnabled: boolean;
   blinkL: number;
   blinkR: number;
   mouthOpen: number;
-  armTracking?: boolean;
-  armL?: { x: number; y: number; z: number };
-  armR?: { x: number; y: number; z: number };
 }
 
 const FRAME_INTERVAL_MS = 33;

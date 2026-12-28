@@ -1,4 +1,3 @@
-import type { PartAssignment } from '../roblox/types';
 import type {
   BackgroundMode,
   CameraPose,
@@ -15,13 +14,13 @@ export interface AppSettings {
   smoothing: number;
   mirror: boolean;
   previewEnabled: boolean;
+  idleSway: boolean;
   micThreshold: number;
   micBounce: number;
 }
 
 export interface AvatarProfile {
   neckRatio: number;
-  partOverrides: Record<string, PartAssignment>;
   faceRigEnabled: boolean;
   cameraPreset: CameraPreset | null;
   cameraPose?: CameraPose;
@@ -40,6 +39,7 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   smoothing: 0.4,
   mirror: true,
   previewEnabled: true,
+  idleSway: true,
   micThreshold: 0.04,
   micBounce: 1.0,
 };
@@ -115,6 +115,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.previewEnabled === 'boolean'
           ? parsed.previewEnabled
           : DEFAULT_APP_SETTINGS.previewEnabled,
+      idleSway:
+        typeof parsed.idleSway === 'boolean'
+          ? parsed.idleSway
+          : DEFAULT_APP_SETTINGS.idleSway,
       micThreshold:
         typeof parsed.micThreshold === 'number' && Number.isFinite(parsed.micThreshold)
           ? clamp(parsed.micThreshold, 0.01, 0.25)
@@ -161,21 +165,6 @@ export function loadAvatarProfile(username: string): AvatarProfile | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AvatarProfile>;
 
-    const partOverrides: Record<string, PartAssignment> = {};
-    if (parsed.partOverrides && typeof parsed.partOverrides === 'object') {
-      for (const [k, v] of Object.entries(parsed.partOverrides)) {
-        if (
-          v === 'head' ||
-          v === 'body' ||
-          v === 'leftArm' ||
-          v === 'rightArm' ||
-          v === 'hidden'
-        ) {
-          partOverrides[k] = v;
-        }
-      }
-    }
-
     const cameraPreset =
       parsed.cameraPreset === null
         ? null
@@ -188,7 +177,6 @@ export function loadAvatarProfile(username: string): AvatarProfile | null {
         typeof parsed.neckRatio === 'number' && Number.isFinite(parsed.neckRatio)
           ? clamp(parsed.neckRatio, 0.5, 0.9)
           : 0.72,
-      partOverrides,
       faceRigEnabled:
         typeof parsed.faceRigEnabled === 'boolean' ? parsed.faceRigEnabled : true,
       cameraPreset,
