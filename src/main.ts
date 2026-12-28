@@ -4,7 +4,7 @@ import { loadAvatarFromPayload } from './roblox/avatarLoader';
 import {
   ProceduralFaceRig,
   type FaceAnchors,
-  type Vec3Tuple,
+  type FacePinPoint,
 } from './roblox/faceRig';
 import type { AvatarRig } from './roblox/rig';
 import {
@@ -151,6 +151,13 @@ app.innerHTML = `
           Pin Face
         </button>
         <span id="face-source-pill" class="summary-pill mono">Default</span>
+      </div>
+
+      <div class="parts-actions">
+        <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
+          Show Boxes
+        </button>
+        <span class="subtle-note">2D Canvas Box Scale</span>
       </div>
 
       <div id="pin-guide" class="pin-guide" hidden>
@@ -353,6 +360,7 @@ const faceModeButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
 );
 const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
+const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
 const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
 const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
 const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
@@ -400,8 +408,9 @@ const micTracker = new MicTracker();
 let activeRig: AvatarRig | null = null;
 let activeFaceRig: ProceduralFaceRig | null = null;
 let faceRigEnabled = true;
+let showFaceBoxes = false;
 let activePinStep: 0 | 1 | 2 | 3 = 0;
-let collectedPins: Partial<{ leftEye: Vec3Tuple; rightEye: Vec3Tuple; mouth: Vec3Tuple }> = {};
+let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -514,25 +523,38 @@ function startPinFace(): void {
   const headMesh = activeFaceRig.headMesh;
   activeFaceRig.clearPinMarkers();
 
-  viewer.setPointPickTarget(headMesh, (worldPoint) => {
+  viewer.setPointPickTarget(headMesh, (hit) => {
     if (!activeFaceRig || !activeRig) return;
+    if (!hit.uv) {
+      setStatus('Clicked point has no UV coordinates.', 'error');
+      return;
+    }
     headMesh.updateMatrixWorld(true);
-    const localPt = headMesh.worldToLocal(worldPoint.clone());
-    const tuple: Vec3Tuple = { x: localPt.x, y: localPt.y, z: localPt.z };
+    const localPt = headMesh.worldToLocal(hit.point.clone());
+    const pin: FacePinPoint = {
+      point: { x: localPt.x, y: localPt.y, z: localPt.z },
+      uv: { u: hit.uv.x, v: hit.uv.y },
+    };
+
+    const markerPoints = () => ({
+      leftEye: collectedPins.leftEye?.point,
+      rightEye: collectedPins.rightEye?.point,
+      mouth: collectedPins.mouth?.point,
+    });
 
     if (activePinStep === 1) {
-      collectedPins.leftEye = tuple;
-      activeFaceRig.showPinMarkers(collectedPins);
+      collectedPins.leftEye = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
       activePinStep = 2;
       pinStepText.textContent = '2/3 Click Right Eye';
     } else if (activePinStep === 2) {
-      collectedPins.rightEye = tuple;
-      activeFaceRig.showPinMarkers(collectedPins);
+      collectedPins.rightEye = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
       activePinStep = 3;
       pinStepText.textContent = '3/3 Click Mouth';
     } else if (activePinStep === 3) {
-      collectedPins.mouth = tuple;
-      activeFaceRig.showPinMarkers(collectedPins);
+      collectedPins.mouth = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
       const rigRef = activeFaceRig;
       const saved = rigRef.setPinnedAnchors(
         collectedPins.leftEye!,
@@ -718,13 +740,15 @@ form.addEventListener('submit', async (event) => {
         (anchors) => updateFaceSourcePill(anchors.source)
       );
       faceRig.setEnabled(faceRigEnabled);
+      faceRig.setShowBoxes(showFaceBoxes);
       const settings = faceRig.getSettings();
       faceIntensitySlider.value = settings.intensity.toFixed(2);
       faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
       mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
       mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
       activeFaceRig = faceRig;
-      updateFaceSourcePill(faceRig.getAnchors().source);
+      const initialAnchors = faceRig.getAnchors();
+      updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
       faceSection.hidden = false;
     } else {
       faceSection.hidden = true;
@@ -883,6 +907,13 @@ for (const btn of faceModeButtons) {
 
 pinFaceBtn.addEventListener('click', startPinFace);
 pinCancelBtn.addEventListener('click', cancelPinFace);
+
+showBoxesBtn.addEventListener('click', () => {
+  showFaceBoxes = !showFaceBoxes;
+  showBoxesBtn.classList.toggle('active', showFaceBoxes);
+  showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
+  activeFaceRig?.setShowBoxes(showFaceBoxes);
+});
 
 faceIntensitySlider.addEventListener('input', () => {
   const val = Number.parseFloat(faceIntensitySlider.value);

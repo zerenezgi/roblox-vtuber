@@ -4,6 +4,11 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'transparent';
 export type LightingPreset = 'bright' | 'soft';
 
+export interface SurfacePickHit {
+  point: THREE.Vector3;
+  uv: THREE.Vector2 | null;
+}
+
 interface PresetConfig {
   ambient: number;
   hemi: number;
@@ -136,7 +141,7 @@ export class AvatarViewer {
   private pickMode = false;
   private onMeshPick: ((meshName: string) => void) | null = null;
   private pointPickTarget: THREE.Object3D | null = null;
-  private onPointPick: ((worldPoint: THREE.Vector3) => void) | null = null;
+  private onPointPick: ((hit: SurfacePickHit) => void) | null = null;
   private pointerDownPos = { x: 0, y: 0 };
 
   private avatarRoot: THREE.Group | null = null;
@@ -275,7 +280,7 @@ export class AvatarViewer {
 
   public setPointPickTarget(
     target: THREE.Object3D | null,
-    onPick?: (worldPoint: THREE.Vector3) => void
+    onPick?: (hit: SurfacePickHit) => void
   ): void {
     this.pointPickTarget = target;
     this.onPointPick = target && onPick ? onPick : null;
@@ -372,7 +377,10 @@ export class AvatarViewer {
     if (this.pointPickTarget && this.onPointPick) {
       const hits = this.raycaster.intersectObject(this.pointPickTarget, false);
       if (hits.length > 0) {
-        this.onPointPick(hits[0].point.clone());
+        this.onPointPick({
+          point: hits[0].point.clone(),
+          uv: hits[0].uv ? hits[0].uv.clone() : null,
+        });
       }
       return;
     }
