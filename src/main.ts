@@ -436,22 +436,6 @@ function runControlMode(): void {
 
               <div class="slider-row">
                 <div class="slider-header">
-                  <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
-                  <span id="mouth-narrow-value" class="mono">45%</span>
-                </div>
-                <input
-                  id="mouth-narrow-slider"
-                  class="slider"
-                  type="range"
-                  min="0.00"
-                  max="1.00"
-                  step="0.05"
-                  value="0.45"
-                />
-              </div>
-
-              <div class="slider-row">
-                <div class="slider-header">
                   <label class="slider-label" for="blink-min-slider">Closed Eye</label>
                   <span id="blink-min-value" class="mono">24%</span>
                 </div>
@@ -597,6 +581,22 @@ function runControlMode(): void {
               <span id="mic-bounce-value" class="mono">100%</span>
             </div>
             <input id="mic-bounce-slider" class="slider" type="range" min="0" max="200" step="10" value="100" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="mouth-narrow-slider">Rest Mouth</label>
+              <span id="mouth-narrow-value" class="mono">45%</span>
+            </div>
+            <input
+              id="mouth-narrow-slider"
+              class="slider"
+              type="range"
+              min="0.00"
+              max="1.00"
+              step="0.05"
+              value="0.45"
+            />
           </div>
         </section>
       </div>
