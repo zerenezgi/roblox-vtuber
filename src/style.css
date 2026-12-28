@@ -1,0 +1,46 @@
+:root {
+  color-scheme: dark;
+  --bg: #111215;
+  --panel: #18191e;
+  --border: #272932;
+  --text: #eceef2;
+  --muted: #8b909e;
+  --accent: #3b82f6;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+.boot {
+  display: grid;
+  place-content: center;
+  height: 100%;
+  text-align: center;
+  gap: 8px;
+}
+
+.boot h1 {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+}
+
+.boot p {
+  margin: 0;
+  color: var(--muted);
+  font-size: 13px;
+}
