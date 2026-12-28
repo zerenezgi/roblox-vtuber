@@ -490,6 +490,7 @@ function cancelPinFace(): void {
   pinFaceBtn.classList.remove('btn-active');
   viewer.setPointPickTarget(null);
   activeFaceRig?.clearPinMarkers();
+  activeFaceRig?.setPinningPaused(false);
   activeRig?.setHeadAccessoriesHidden(false);
 }
 
@@ -508,6 +509,7 @@ function startPinFace(): void {
   pinFaceBtn.classList.add('btn-active');
   activeRig.setHeadAccessoriesHidden(true);
   activeRig.resetHeadRotation();
+  activeFaceRig.setPinningPaused(true);
 
   const headMesh = activeFaceRig.headMesh;
   activeFaceRig.clearPinMarkers();
@@ -530,14 +532,27 @@ function startPinFace(): void {
       pinStepText.textContent = '3/3 Click Mouth';
     } else if (activePinStep === 3) {
       collectedPins.mouth = tuple;
-      const saved = activeFaceRig.setPinnedAnchors(
+      activeFaceRig.showPinMarkers(collectedPins);
+      const rigRef = activeFaceRig;
+      const saved = rigRef.setPinnedAnchors(
         collectedPins.leftEye!,
         collectedPins.rightEye!,
         collectedPins.mouth
       );
       updateFaceSourcePill(saved.source);
-      cancelPinFace();
-      activeFaceRig.triggerTestBlink();
+      activePinStep = 0;
+      collectedPins = {};
+      pinGuide.hidden = true;
+      pinFaceBtn.classList.remove('btn-active');
+      viewer.setPointPickTarget(null);
+      rigRef.setPinningPaused(false);
+      activeRig.setHeadAccessoriesHidden(false);
+      window.setTimeout(() => {
+        if (activeFaceRig === rigRef && activePinStep === 0) {
+          rigRef.clearPinMarkers();
+        }
+      }, 500);
+      rigRef.triggerTestBlink();
       setStatus('Face pins saved for this username.', 'ok');
     }
   });
@@ -878,6 +893,18 @@ mouthNarrowSlider.addEventListener('input', () => {
   activeFaceRig?.setRestNarrow(val);
 });
 
+faceTestBlinkBtn.addEventListener('pointerdown', () => {
+  activeFaceRig?.setTestBlinkHold(true);
+});
+faceTestBlinkBtn.addEventListener('pointerup', () => {
+  activeFaceRig?.setTestBlinkHold(false);
+});
+faceTestBlinkBtn.addEventListener('pointerleave', () => {
+  activeFaceRig?.setTestBlinkHold(false);
+});
+faceTestBlinkBtn.addEventListener('pointercancel', () => {
+  activeFaceRig?.setTestBlinkHold(false);
+});
 faceTestBlinkBtn.addEventListener('click', () => {
   activeFaceRig?.triggerTestBlink();
 });
