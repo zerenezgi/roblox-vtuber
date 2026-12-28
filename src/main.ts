@@ -152,6 +152,7 @@ function runOverlayMode(): void {
           targetRollDeg: latestFrame.roll,
           smoothing: latestFrame.smoothing,
           speakingLevel: latestFrame.speaking,
+          voiceLevel: latestFrame.voiceLevel ?? latestFrame.speaking,
           idleEnabled: latestFrame.idleEnabled,
           swayEnabled: latestFrame.swayEnabled ?? idleSwayEnabled,
         });
@@ -162,6 +163,7 @@ function runOverlayMode(): void {
           targetRollDeg: 0,
           smoothing: 0.4,
           speakingLevel: 0,
+          voiceLevel: 0,
           idleEnabled: true,
           swayEnabled: idleSwayEnabled,
         });
@@ -1231,6 +1233,7 @@ function runControlMode(): void {
     const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
     const effSmoothing = pinning ? 0.2 : smoothingRatio;
     const effSpeaking = pinning ? 0 : micReading.speaking;
+    const effVoiceLevel = pinning ? 0 : micReading.voiceLevel;
     const effIdle = !pinning;
 
     if (activeRig) {
@@ -1240,6 +1243,7 @@ function runControlMode(): void {
         targetRollDeg,
         smoothing: effSmoothing,
         speakingLevel: effSpeaking,
+        voiceLevel: effVoiceLevel,
         idleEnabled: effIdle,
         swayEnabled: idleSwayEnabled,
       });
@@ -1271,6 +1275,7 @@ function runControlMode(): void {
         roll: targetRollDeg,
         smoothing: effSmoothing,
         speaking: effSpeaking,
+        voiceLevel: effVoiceLevel,
         idleEnabled: effIdle,
         swayEnabled: idleSwayEnabled,
         blinkL: anim.blinkL,

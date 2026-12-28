@@ -33,6 +33,7 @@ export interface SyncFramePacket {
   roll: number;
   smoothing: number;
   speaking: number;
+  voiceLevel?: number;
   idleEnabled: boolean;
   swayEnabled: boolean;
   blinkL: number;
