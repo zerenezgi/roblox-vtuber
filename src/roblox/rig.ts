@@ -10,6 +10,17 @@ export interface RigMotionInput {
   idleEnabled: boolean;
 }
 
+export interface HeadSurfaceAnchor {
+  centerX: number;
+  centerY: number;
+  centerZ: number;
+  width: number;
+  height: number;
+  depth: number;
+  frontZ: number;
+  headMesh: THREE.Mesh | null;
+}
+
 interface IndexedPart {
   name: string;
   mesh: THREE.Mesh;
@@ -39,6 +50,7 @@ export class AvatarRig {
   private currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
   private elapsedTime = 0;
   private speechPhase = 0;
+  private onRebuildCallback: (() => void) | null = null;
 
   constructor(meshes: THREE.Mesh[], totalHeight: number, initialNeckRatio = 0.72) {
     this.totalHeight = Math.max(totalHeight, 0.1);
@@ -94,6 +106,71 @@ export class AvatarRig {
 
   public getPivotPosition(): THREE.Vector3 {
     return this.headPivot.position.clone();
+  }
+
+  public setOnRebuild(cb: (() => void) | null): void {
+    this.onRebuildCallback = cb;
+  }
+
+  public getHeadSurfaceAnchor(): HeadSurfaceAnchor {
+    const headEntries: IndexedPart[] = [];
+    const primaryHeadEntries: IndexedPart[] = [];
+
+    for (const entry of this.parts) {
+      if (this.getEffectivePart(entry) === 'head') {
+        headEntries.push(entry);
+        if (!entry.isHandle) {
+          primaryHeadEntries.push(entry);
+        }
+      }
+    }
+
+    const source = primaryHeadEntries.length > 0 ? primaryHeadEntries : headEntries;
+    if (source.length === 0) {
+      const neckY = this.getNeckY();
+      return {
+        centerX: 0,
+        centerY: neckY + 0.55,
+        centerZ: 0,
+        width: 1.2,
+        height: 1.15,
+        depth: 1.2,
+        frontZ: 0.6,
+        headMesh: null,
+      };
+    }
+
+    const combined = new THREE.Box3();
+    for (const entry of source) {
+      entry.mesh.geometry.computeBoundingBox();
+      if (entry.mesh.geometry.boundingBox) {
+        combined.union(entry.mesh.geometry.boundingBox);
+      }
+    }
+
+    const size = combined.getSize(new THREE.Vector3());
+    const center = combined.getCenter(new THREE.Vector3());
+
+    // Pick largest primary head mesh (usually Player6) for texture sampling
+    let bestMesh = source[0].mesh;
+    let bestHeight = source[0].height;
+    for (const entry of source) {
+      if (entry.height > bestHeight) {
+        bestHeight = entry.height;
+        bestMesh = entry.mesh;
+      }
+    }
+
+    return {
+      centerX: center.x,
+      centerY: center.y,
+      centerZ: center.z,
+      width: Math.max(size.x, 0.4),
+      height: Math.max(size.y, 0.4),
+      depth: Math.max(size.z, 0.4),
+      frontZ: combined.max.z,
+      headMesh: bestMesh,
+    };
   }
 
   public setNeckRatio(ratio: number): void {
@@ -299,5 +376,6 @@ export class AvatarRig {
     this.root.rotation.copy(prevRootRot);
     this.headPivot.rotation.copy(prevHeadRot);
     this.root.updateMatrixWorld(true);
+    this.onRebuildCallback?.();
   }
 }

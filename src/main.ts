@@ -1,6 +1,7 @@
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
+import { FaceOverlay } from './roblox/faceOverlay';
 import type { AvatarRig } from './roblox/rig';
 import {
   AvatarViewer,
@@ -130,6 +131,61 @@ app.innerHTML = `
         </div>
         <input id="mic-bounce-slider" class="slider" type="range" min="0" max="200" step="10" value="100" />
       </div>
+    </section>
+
+    <section id="face-section" class="section" hidden>
+      <div class="section-head">
+        <span class="label">Face Overlay</span>
+        <button id="face-toggle-btn" class="mini-btn active" type="button" aria-pressed="true">
+          On
+        </button>
+      </div>
+      <div class="face-mask-row">
+        <button id="face-mask-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+          Mask
+        </button>
+        <input id="face-color-input" class="color-swatch" type="color" value="#f2d5be" title="Mask skin color" />
+        <button id="face-color-auto-btn" class="mini-btn mini-btn-tall" type="button" title="Sample skin color from head">
+          Auto
+        </button>
+      </div>
+      <details id="face-placement-details" class="collapsible">
+        <summary class="collapsible-summary">
+          <span>Face Placement</span>
+          <span class="summary-pill mono">Align</span>
+        </summary>
+        <div class="collapsible-body">
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="face-y-slider">Y Offset</label>
+              <span id="face-y-value" class="mono">0.000</span>
+            </div>
+            <input id="face-y-slider" class="slider" type="range" min="-0.25" max="0.25" step="0.005" value="0" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="face-z-slider">Z Offset</label>
+              <span id="face-z-value" class="mono">0.018</span>
+            </div>
+            <input id="face-z-slider" class="slider" type="range" min="-0.05" max="0.15" step="0.005" value="0.018" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="face-scale-slider">Scale</label>
+              <span id="face-scale-value" class="mono">100%</span>
+            </div>
+            <input id="face-scale-slider" class="slider" type="range" min="0.60" max="1.50" step="0.02" value="1.00" />
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="face-eye-slider">Eye Spacing</label>
+              <span id="face-eye-value" class="mono">100%</span>
+            </div>
+            <input id="face-eye-slider" class="slider" type="range" min="0.70" max="1.40" step="0.02" value="1.00" />
+          </div>
+          <button id="face-reset-btn" class="mini-btn" type="button">Reset Placement</button>
+        </div>
+      </details>
     </section>
 
     <section id="rig-section" class="section" hidden>
@@ -284,6 +340,21 @@ const micThresholdValue = document.querySelector<HTMLSpanElement>('#mic-threshol
 const micBounceSlider = document.querySelector<HTMLInputElement>('#mic-bounce-slider')!;
 const micBounceValue = document.querySelector<HTMLSpanElement>('#mic-bounce-value')!;
 
+const faceSection = document.querySelector<HTMLElement>('#face-section')!;
+const faceToggleBtn = document.querySelector<HTMLButtonElement>('#face-toggle-btn')!;
+const faceMaskBtn = document.querySelector<HTMLButtonElement>('#face-mask-btn')!;
+const faceColorInput = document.querySelector<HTMLInputElement>('#face-color-input')!;
+const faceColorAutoBtn = document.querySelector<HTMLButtonElement>('#face-color-auto-btn')!;
+const faceYSlider = document.querySelector<HTMLInputElement>('#face-y-slider')!;
+const faceYValue = document.querySelector<HTMLSpanElement>('#face-y-value')!;
+const faceZSlider = document.querySelector<HTMLInputElement>('#face-z-slider')!;
+const faceZValue = document.querySelector<HTMLSpanElement>('#face-z-value')!;
+const faceScaleSlider = document.querySelector<HTMLInputElement>('#face-scale-slider')!;
+const faceScaleValue = document.querySelector<HTMLSpanElement>('#face-scale-value')!;
+const faceEyeSlider = document.querySelector<HTMLInputElement>('#face-eye-slider')!;
+const faceEyeValue = document.querySelector<HTMLSpanElement>('#face-eye-value')!;
+const faceResetBtn = document.querySelector<HTMLButtonElement>('#face-reset-btn')!;
+
 const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
 const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
 const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
@@ -318,6 +389,9 @@ const faceTracker = new FaceTracker();
 const micTracker = new MicTracker();
 
 let activeRig: AvatarRig | null = null;
+let activeFaceOverlay: FaceOverlay | null = null;
+let faceOverlayEnabled = true;
+let faceMaskEnabled = true;
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -488,6 +562,15 @@ viewer.setFrameCallback((dt) => {
       idleEnabled: true,
     });
   }
+
+  if (activeFaceOverlay) {
+    activeFaceOverlay.update(dt, {
+      webcamActive: faceTracker.isActive(),
+      mirror: faceTracker.isMirror(),
+      blendshapes: faceState?.blendshapes ?? {},
+      micSpeaking: micReading.speaking,
+    });
+  }
 });
 
 form.addEventListener('submit', async (event) => {
@@ -514,9 +597,39 @@ form.addEventListener('submit', async (event) => {
     setStatus('Building 3D scene...', 'loading');
     const result = await loadAvatarFromPayload(payload);
 
+    if (activeFaceOverlay) {
+      activeFaceOverlay.dispose();
+      activeFaceOverlay = null;
+    }
+
     viewer.setAvatar(result.root);
     activeRig = result.rig;
     activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
+
+    const overlay = new FaceOverlay(
+      result.rig.getHeadSurfaceAnchor(),
+      result.rig.getPivotPosition(),
+      (hex) => {
+        faceColorInput.value = hex;
+      }
+    );
+    overlay.setEnabled(faceOverlayEnabled);
+    overlay.setMaskEnabled(faceMaskEnabled);
+    overlay.setPlacement({
+      yOffset: Number.parseFloat(faceYSlider.value),
+      zOffset: Number.parseFloat(faceZSlider.value),
+      scale: Number.parseFloat(faceScaleSlider.value),
+      eyeSpacing: Number.parseFloat(faceEyeSlider.value),
+    });
+    result.rig.headPivot.add(overlay.group);
+    result.rig.setOnRebuild(() => {
+      if (!activeRig || !activeFaceOverlay) return;
+      activeFaceOverlay.updateAnchor(
+        activeRig.getHeadSurfaceAnchor(),
+        activeRig.getPivotPosition()
+      );
+    });
+    activeFaceOverlay = overlay;
 
     setPickMode(false);
     neckSlider.value = '0.72';
@@ -525,6 +638,7 @@ form.addEventListener('submit', async (event) => {
     syncRigUI();
     syncManualTestState();
 
+    faceSection.hidden = false;
     rigSection.hidden = false;
 
     infoDisplayName.textContent = result.user.displayName;
@@ -658,6 +772,59 @@ micBounceSlider.addEventListener('input', () => {
   micBounceValue.textContent = `${pct}%`;
 });
 
+faceToggleBtn.addEventListener('click', () => {
+  faceOverlayEnabled = !faceOverlayEnabled;
+  faceToggleBtn.classList.toggle('active', faceOverlayEnabled);
+  faceToggleBtn.setAttribute('aria-pressed', String(faceOverlayEnabled));
+  faceToggleBtn.textContent = faceOverlayEnabled ? 'On' : 'Off';
+  activeFaceOverlay?.setEnabled(faceOverlayEnabled);
+});
+
+faceMaskBtn.addEventListener('click', () => {
+  faceMaskEnabled = !faceMaskEnabled;
+  faceMaskBtn.classList.toggle('active', faceMaskEnabled);
+  faceMaskBtn.setAttribute('aria-pressed', String(faceMaskEnabled));
+  activeFaceOverlay?.setMaskEnabled(faceMaskEnabled);
+});
+
+faceColorInput.addEventListener('input', () => {
+  activeFaceOverlay?.setSkinColor(faceColorInput.value, true);
+});
+
+faceColorAutoBtn.addEventListener('click', () => {
+  const sampled = activeFaceOverlay?.resyncAutoSkinColor();
+  if (sampled) {
+    faceColorInput.value = sampled;
+  }
+});
+
+function applyFacePlacementFromSliders(): void {
+  const yOffset = Number.parseFloat(faceYSlider.value);
+  const zOffset = Number.parseFloat(faceZSlider.value);
+  const scale = Number.parseFloat(faceScaleSlider.value);
+  const eyeSpacing = Number.parseFloat(faceEyeSlider.value);
+
+  faceYValue.textContent = yOffset.toFixed(3);
+  faceZValue.textContent = zOffset.toFixed(3);
+  faceScaleValue.textContent = `${Math.round(scale * 100)}%`;
+  faceEyeValue.textContent = `${Math.round(eyeSpacing * 100)}%`;
+
+  activeFaceOverlay?.setPlacement({ yOffset, zOffset, scale, eyeSpacing });
+}
+
+faceYSlider.addEventListener('input', applyFacePlacementFromSliders);
+faceZSlider.addEventListener('input', applyFacePlacementFromSliders);
+faceScaleSlider.addEventListener('input', applyFacePlacementFromSliders);
+faceEyeSlider.addEventListener('input', applyFacePlacementFromSliders);
+
+faceResetBtn.addEventListener('click', () => {
+  faceYSlider.value = '0';
+  faceZSlider.value = '0.018';
+  faceScaleSlider.value = '1.00';
+  faceEyeSlider.value = '1.00';
+  applyFacePlacementFromSliders();
+});
+
 guideToggleBtn.addEventListener('click', () => {
   guideEnabled = !guideEnabled;
   guideToggleBtn.classList.toggle('active', guideEnabled);
@@ -733,6 +900,7 @@ window.addEventListener('keydown', (event) => {
 });
 
 window.addEventListener('beforeunload', () => {
+  activeFaceOverlay?.dispose();
   faceTracker.stop();
   micTracker.stop();
   viewer.dispose();

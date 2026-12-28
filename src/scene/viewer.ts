@@ -341,7 +341,7 @@ export class AvatarViewer {
     const hits = this.raycaster.intersectObject(this.avatarRoot, true);
 
     for (const hit of hits) {
-      if (hit.object instanceof THREE.Mesh) {
+      if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePick) {
         const name =
           typeof hit.object.userData.partName === 'string'
             ? hit.object.userData.partName
