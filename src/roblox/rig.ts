@@ -340,45 +340,38 @@ export class AvatarRig {
       let targetRightZ = 0;
 
       if (this.swayBlend > 0) {
-        this.armSwingPhase += clampedDt * (1.35 + this.armSpeechBoost * 1.9);
-        // Visible ±11° idle forward-back swing, enlivened up to ~±18° while speaking
-        const swingAmp = (0.19 + this.armSpeechBoost * 0.12) * this.swayBlend;
-        const yawArmX =
-          THREE.MathUtils.clamp(
-            THREE.MathUtils.degToRad(this.bodyFollowDeg.yaw) * 0.22,
-            -0.11,
-            0.11
-          ) * this.swayBlend;
-        const speechLiftX =
-          -this.armSpeechBoost *
-          0.06 *
-          (0.5 + 0.5 * Math.sin(this.speechPhase * 0.8)) *
-          this.swayBlend;
+        this.armSwingPhase += clampedDt * (1.45 + this.armSpeechBoost * 1.8);
+        // Lateral in-out arc on rotation.z (no counter-phase forward-back walking swing)
+        targetLeftX = 0;
+        targetRightX = 0;
 
-        targetLeftX =
-          Math.sin(this.armSwingPhase) * swingAmp + yawArmX + speechLiftX;
-        // Slight counter-phase so arms drift naturally opposite each other
-        targetRightX =
-          Math.sin(this.armSwingPhase + Math.PI * 0.9) * swingAmp -
-          yawArmX +
-          speechLiftX;
-
-        // Outward breathing + speaking + head-roll arc (clamped strictly outward so zero torso clipping)
-        const breathOut = (0.5 + 0.5 * breath) * 0.075 * this.swayBlend;
+        const idleOut =
+          (0.5 + 0.5 * Math.sin(this.armSwingPhase)) * 0.145 * this.swayBlend;
         const speechOut =
           this.armSpeechBoost *
-          (0.045 + 0.03 * Math.max(0, Math.sin(this.speechPhase * 0.7))) *
+          (0.075 + 0.045 * (0.5 + 0.5 * Math.sin(this.speechPhase * 0.85))) *
           this.swayBlend;
         const rollRad = THREE.MathUtils.degToRad(this.bodyFollowDeg.roll);
+        const yawMag =
+          Math.abs(THREE.MathUtils.degToRad(this.bodyFollowDeg.yaw)) *
+          0.08 *
+          this.swayBlend;
+
         const leftOut = THREE.MathUtils.clamp(
-          breathOut + speechOut + Math.max(0, rollRad * 0.18) * this.swayBlend,
+          idleOut +
+            speechOut +
+            yawMag +
+            Math.max(0, rollRad * 0.22) * this.swayBlend,
           0,
-          0.24
+          0.3
         );
         const rightOut = THREE.MathUtils.clamp(
-          breathOut + speechOut + Math.max(0, -rollRad * 0.18) * this.swayBlend,
+          idleOut +
+            speechOut +
+            yawMag +
+            Math.max(0, -rollRad * 0.22) * this.swayBlend,
           0,
-          0.24
+          0.3
         );
         targetLeftZ = leftOut;
         targetRightZ = -rightOut;

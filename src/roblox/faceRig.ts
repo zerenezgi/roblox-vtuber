@@ -304,6 +304,7 @@ export class ProceduralFaceRig {
 
   private previewCanvas: HTMLCanvasElement | null = null;
   private previewCtx: CanvasRenderingContext2D | null = null;
+  private workCanvasNeedsFullRestore = false;
 
   private readonly markerGroup = new THREE.Group();
 
@@ -1586,8 +1587,15 @@ export class ProceduralFaceRig {
       return next;
     }
 
-    // 2D Canvas mode: re-run auto-detection immediately if texture is ready
-    if (this.textureReady) {
+    // 2D Canvas mode: clear stale boxes, restore pristine canvas, and re-run auto-detection
+    this.leftEyeBox = null;
+    this.rightEyeBox = null;
+    this.mouthBox = null;
+    this.workCanvasNeedsFullRestore = true;
+
+    if (this.textureReady && this.workCtx && this.origCanvas) {
+      this.workCtx.clearRect(0, 0, this.texW, this.texH);
+      this.workCtx.drawImage(this.origCanvas, 0, 0);
       const skin = this.sampleSkinMedianInFrontRect();
       if (skin) {
         this.anchors = this.detectAnchorsInFrontRect(
@@ -1601,6 +1609,7 @@ export class ProceduralFaceRig {
       this.pendingAutoDetect = false;
       this.pendingBoxBuild = false;
       this.lastRenderSig = '';
+      this.renderCanvas(1, 1, 1, this.showBoxes);
     } else {
       this.anchors = null;
       this.pendingAutoDetect = true;
@@ -1764,6 +1773,7 @@ export class ProceduralFaceRig {
       }
       this.overlayLastRenderSig = '';
     } else {
+      this.workCanvasNeedsFullRestore = true;
       this.lastRenderSig = '';
     }
   }
@@ -1836,6 +1846,7 @@ export class ProceduralFaceRig {
 
     if (this.textureReady) {
       this.buildBoxesFromAnchors();
+      this.workCanvasNeedsFullRestore = true;
       this.lastRenderSig = '';
     } else {
       this.pendingBoxBuild = true;
@@ -3424,6 +3435,7 @@ export class ProceduralFaceRig {
         skin.skinB,
         skin.skinLuma
       );
+    this.workCanvasNeedsFullRestore = true;
 
     console.log('[face-rig] 2d-canvas:', {
       canvasReady: this.textureReady,
@@ -3737,14 +3749,20 @@ export class ProceduralFaceRig {
       entries.push({ box: this.mouthBox, scale: mouthScale, isEye: false, color: '#fb7185' });
     }
 
-    for (const { box } of entries) {
-      const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.35) : 0) + 4;
-      const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.35) : 0) + 4;
-      const rx = Math.max(0, box.x - padX);
-      const ry = Math.max(0, box.y - padY);
-      const rw = Math.min(this.texW - rx, box.w + padX * 2);
-      const rh = Math.min(this.texH - ry, box.h + padY * 2);
-      ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
+    if (this.workCanvasNeedsFullRestore || drawDebug) {
+      ctx.clearRect(0, 0, this.texW, this.texH);
+      ctx.drawImage(orig, 0, 0);
+      this.workCanvasNeedsFullRestore = false;
+    } else {
+      for (const { box } of entries) {
+        const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.35) : 0) + 4;
+        const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.35) : 0) + 4;
+        const rx = Math.max(0, box.x - padX);
+        const ry = Math.max(0, box.y - padY);
+        const rw = Math.min(this.texW - rx, box.w + padX * 2);
+        const rh = Math.min(this.texH - ry, box.h + padY * 2);
+        ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
+      }
     }
 
     for (const { box, scale, isEye } of entries) {
