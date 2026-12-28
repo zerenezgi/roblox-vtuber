@@ -345,6 +345,7 @@ export class ProceduralFaceRig {
     });
 
     const headBase = islands.length > 0 ? islands[0] : null;
+    const isOverlayShell = headMesh.userData.isTransparentOverlayShell === true;
     const frontCandidates = headBase
       ? islands.filter(
           (isl) =>
@@ -355,7 +356,42 @@ export class ProceduralFaceRig {
         )
       : [];
 
-    if (headBase && frontCandidates.length >= 2) {
+    const validSavedIds = (ids: number[] | undefined): number[] => {
+      if (!Array.isArray(ids)) return [];
+      const availableIds = new Set(islands.slice(1).map((isl) => isl.id));
+      const unique = new Set<number>();
+      for (const id of ids) {
+        if (typeof id === 'number' && Number.isInteger(id) && availableIds.has(id)) {
+          unique.add(id);
+        }
+      }
+      return Array.from(unique);
+    };
+
+    const savedLeftPreview = validSavedIds(stored?.leftIslandIds);
+    const savedRightPreview = validSavedIds(stored?.rightIslandIds);
+    const savedMouthPreview = validSavedIds(stored?.mouthIslandIds);
+    const hasSavedIslands =
+      savedLeftPreview.length > 0 &&
+      savedRightPreview.length > 0 &&
+      savedMouthPreview.length > 0;
+
+    const autoClassified =
+      headBase && !isOverlayShell && islands.length <= 18 && frontCandidates.length >= 2
+        ? this.autoClassifyIslands(headBase, frontCandidates)
+        : null;
+    const hasConfidentAutoEyes =
+      autoClassified !== null &&
+      autoClassified.leftIds.length > 0 &&
+      autoClassified.rightIds.length > 0;
+
+    if (
+      headBase &&
+      !isOverlayShell &&
+      islands.length <= 18 &&
+      frontCandidates.length >= 2 &&
+      (hasSavedIslands || hasConfidentAutoEyes)
+    ) {
       this.mode = '3d-islands';
       this.headBox = headBase.box.clone();
       this.headCenter = headBase.center.clone();
@@ -394,30 +430,15 @@ export class ProceduralFaceRig {
         this.islandMeshes.set(isl.id, mesh);
       }
 
-      const validIdList = (ids: number[] | undefined): number[] => {
-        if (!Array.isArray(ids)) return [];
-        const unique = new Set<number>();
-        for (const id of ids) {
-          if (typeof id === 'number' && Number.isInteger(id) && this.islandMap.has(id)) {
-            unique.add(id);
-          }
-        }
-        return Array.from(unique);
-      };
-
-      const savedLeft = validIdList(stored?.leftIslandIds);
-      const savedRight = validIdList(stored?.rightIslandIds);
-      const savedMouth = validIdList(stored?.mouthIslandIds);
-
-      if (savedLeft.length > 0 && savedRight.length > 0 && savedMouth.length > 0) {
+      if (hasSavedIslands) {
         this.islandAssignment = {
-          leftIds: savedLeft,
-          rightIds: savedRight,
-          mouthIds: savedMouth,
+          leftIds: savedLeftPreview,
+          rightIds: savedRightPreview,
+          mouthIds: savedMouthPreview,
           source: 'saved',
         };
       } else {
-        this.islandAssignment = this.autoClassifyIslands(headBase, frontCandidates);
+        this.islandAssignment = autoClassified!;
       }
 
       this.rebuildIslandPivots();
@@ -1354,6 +1375,9 @@ export class ProceduralFaceRig {
   }
 
   private resetIslandPivotsNeutral(): void {
+    this.leftBlink = 0;
+    this.rightBlink = 0;
+    this.mouthOpen = 0;
     this.leftEyePivot.scale.set(1, 1, 1);
     this.rightEyePivot.scale.set(1, 1, 1);
     this.mouthPivot.scale.set(1, 1, 1);

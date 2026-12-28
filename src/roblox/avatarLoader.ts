@@ -179,25 +179,30 @@ function resolveOverlayBaseRgb(
   matName: string,
   materialKd: Map<string, RgbTuple>
 ): RgbTuple {
+  const isPureWhite = (c: RgbTuple) =>
+    c[0] > 0.985 && c[1] > 0.985 && c[2] > 0.985;
+  const isNearBlack = (c: RgbTuple) => c[0] + c[1] + c[2] < 0.08;
+
   const own = materialKd.get(matName);
-  if (own && own[0] + own[1] + own[2] >= 0.08) {
+  if (own && !isNearBlack(own) && !isPureWhite(own)) {
     return own;
   }
 
   let firstNonBlackPlayer: RgbTuple | null = null;
   for (const [name, kd] of materialKd.entries()) {
     if (/^handle/i.test(name)) continue;
-    const sum = kd[0] + kd[1] + kd[2];
-    if (sum < 0.08) continue;
+    if (isNearBlack(kd)) continue;
     if (!firstNonBlackPlayer) {
       firstNonBlackPlayer = kd;
     }
-    const isPureWhite = kd[0] > 0.985 && kd[1] > 0.985 && kd[2] > 0.985;
-    if (!isPureWhite) {
+    if (!isPureWhite(kd)) {
       return kd;
     }
   }
 
+  if (own && !isNearBlack(own)) {
+    return own;
+  }
   return firstNonBlackPlayer ?? [0.9, 0.78, 0.71];
 }
 
@@ -226,7 +231,10 @@ function compositeOverBaseColor(
   return tex;
 }
 
-function configureAvatarMaterial(mat: THREE.Material): void {
+function configureAvatarMaterial(
+  mat: THREE.Material,
+  isOverlayShell = false
+): void {
   if (mat instanceof THREE.MeshPhongMaterial) {
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
@@ -237,7 +245,11 @@ function configureAvatarMaterial(mat: THREE.Material): void {
     mat.shininess = 10;
     mat.specular = new THREE.Color(0x0c0d10);
     mat.side = THREE.DoubleSide;
-    if (mat.transparent && mat.opacity >= 0.99) {
+    if (isOverlayShell) {
+      mat.transparent = true;
+      mat.depthWrite = false;
+      mat.alphaTest = 0.01;
+    } else if (mat.transparent && mat.opacity >= 0.99) {
       mat.transparent = false;
     }
     mat.needsUpdate = true;
@@ -250,8 +262,36 @@ function configureAvatarMaterial(mat: THREE.Material): void {
     mat.roughness = 0.72;
     mat.metalness = 0.04;
     mat.side = THREE.DoubleSide;
+    if (isOverlayShell) {
+      mat.transparent = true;
+      mat.depthWrite = false;
+      mat.alphaTest = 0.01;
+    }
     mat.needsUpdate = true;
   }
+}
+
+function getMeshMaterialNames(mesh: THREE.Mesh): string[] {
+  const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+  return mats.map((m) => m?.name ?? '').filter(Boolean);
+}
+
+function isMaterialTransparent(
+  matName: string,
+  materialTextures: Map<string, string>,
+  loadedImages: Map<string, HTMLImageElement>,
+  transparencyCache: Map<string, boolean>
+): boolean {
+  const texRef = materialTextures.get(matName);
+  if (!texRef) return false;
+  const img = loadedImages.get(texRef);
+  if (!img) return false;
+  let cached = transparencyCache.get(texRef);
+  if (cached === undefined) {
+    cached = hasTransparentPixels(img);
+    transparencyCache.set(texRef, cached);
+  }
+  return cached;
 }
 
 export async function loadAvatarFromPayload(
@@ -270,41 +310,6 @@ export async function loadAvatarFromPayload(
   const loadedImages = await preloadAvatarTextures(materialTextures);
   const plainTextures = new Map<string, THREE.Texture>();
   const transparencyCache = new Map<string, boolean>();
-
-  for (const [matName, texRef] of materialTextures.entries()) {
-    const img = loadedImages.get(texRef);
-    const mat = materials.materials[matName];
-    if (!img || !mat) continue;
-    if (
-      mat instanceof THREE.MeshPhongMaterial ||
-      mat instanceof THREE.MeshStandardMaterial
-    ) {
-      let isTransparent = transparencyCache.get(texRef);
-      if (isTransparent === undefined) {
-        isTransparent = hasTransparentPixels(img);
-        transparencyCache.set(texRef, isTransparent);
-      }
-
-      const isOverlayMat = materialOverlay.has(matName);
-      const isBodyOrHeadMat = !/^handle/i.test(matName);
-
-      if ((isOverlayMat || isBodyOrHeadMat) && isTransparent) {
-        const baseRgb = resolveOverlayBaseRgb(matName, materialKd);
-        mat.map = compositeOverBaseColor(img, baseRgb);
-      } else {
-        let tex = plainTextures.get(texRef);
-        if (!tex) {
-          tex = new THREE.Texture(img);
-          tex.colorSpace = THREE.SRGBColorSpace;
-          tex.flipY = true;
-          tex.needsUpdate = true;
-          plainTextures.set(texRef, tex);
-        }
-        mat.map = tex;
-      }
-      mat.needsUpdate = true;
-    }
-  }
 
   const objLoader = new OBJLoader();
   objLoader.setMaterials(materials);
@@ -331,12 +336,6 @@ export async function loadAvatarFromPayload(
 
   parsedGroup.traverse((child) => {
     if (child instanceof THREE.Mesh) {
-      const mat = child.material;
-      if (Array.isArray(mat)) {
-        mat.forEach(configureAvatarMaterial);
-      } else if (mat) {
-        configureAvatarMaterial(mat);
-      }
       child.castShadow = false;
       child.receiveShadow = false;
 
@@ -364,6 +363,122 @@ export async function loadAvatarFromPayload(
       meshes.push(child);
     }
   });
+
+  // Detect concentric transparent outer overlay shells (e.g. makeup/decal shell inflated
+  // ~0.005 studs over a real inner head mesh) so they render alpha-blended instead of
+  // getting composited over pure white Kd and hiding the inner skin & eyes.
+  const overlayShellMaterials = new Set<string>();
+  const nonHandleEntries = meshes
+    .filter((m) => !/^handle/i.test(m.name))
+    .map((mesh) => {
+      mesh.geometry.computeBoundingBox();
+      const box = mesh.geometry.boundingBox ?? new THREE.Box3();
+      return {
+        mesh,
+        box,
+        center: box.getCenter(new THREE.Vector3()),
+        size: box.getSize(new THREE.Vector3()),
+        matNames: getMeshMaterialNames(mesh),
+      };
+    });
+
+  for (const outer of nonHandleEntries) {
+    const hasTransMat = outer.matNames.some((mn) =>
+      isMaterialTransparent(mn, materialTextures, loadedImages, transparencyCache)
+    );
+    if (!hasTransMat) continue;
+
+    for (const inner of nonHandleEntries) {
+      if (inner === outer) continue;
+      const dx = Math.abs(outer.center.x - inner.center.x);
+      const dy = Math.abs(outer.center.y - inner.center.y);
+      const dz = Math.abs(outer.center.z - inner.center.z);
+      if (dx > 0.06 || dy > 0.06 || dz > 0.06) continue;
+
+      const wraps =
+        outer.box.min.x <= inner.box.min.x + 0.005 &&
+        outer.box.min.y <= inner.box.min.y + 0.005 &&
+        outer.box.min.z <= inner.box.min.z + 0.005 &&
+        outer.box.max.x >= inner.box.max.x - 0.005 &&
+        outer.box.max.y >= inner.box.max.y - 0.005 &&
+        outer.box.max.z >= inner.box.max.z - 0.005;
+      if (!wraps) continue;
+
+      const mx = outer.size.x - inner.size.x;
+      const my = outer.size.y - inner.size.y;
+      const mz = outer.size.z - inner.size.z;
+      const maxMargin = Math.max(mx, my, mz);
+      const minMargin = Math.min(mx, my, mz);
+      if (maxMargin >= 0.0005 && maxMargin <= 0.08 && minMargin >= -0.005) {
+        outer.mesh.userData.isTransparentOverlayShell = true;
+        for (const mn of outer.matNames) {
+          overlayShellMaterials.add(mn);
+        }
+        break;
+      }
+    }
+  }
+
+  for (const [matName, texRef] of materialTextures.entries()) {
+    const img = loadedImages.get(texRef);
+    const mat = materials.materials[matName];
+    if (!img || !mat) continue;
+    if (
+      mat instanceof THREE.MeshPhongMaterial ||
+      mat instanceof THREE.MeshStandardMaterial
+    ) {
+      const isTransparent = isMaterialTransparent(
+        matName,
+        materialTextures,
+        loadedImages,
+        transparencyCache
+      );
+      const isShell = overlayShellMaterials.has(matName);
+      const isOverlayMat = materialOverlay.has(matName);
+      const isBodyOrHeadMat = !/^handle/i.test(matName);
+
+      if (isShell) {
+        let tex = plainTextures.get(texRef);
+        if (!tex) {
+          tex = new THREE.Texture(img);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.flipY = true;
+          tex.needsUpdate = true;
+          plainTextures.set(texRef, tex);
+        }
+        mat.map = tex;
+      } else if ((isOverlayMat || isBodyOrHeadMat) && isTransparent) {
+        const baseRgb = resolveOverlayBaseRgb(matName, materialKd);
+        mat.map = compositeOverBaseColor(img, baseRgb);
+      } else {
+        let tex = plainTextures.get(texRef);
+        if (!tex) {
+          tex = new THREE.Texture(img);
+          tex.colorSpace = THREE.SRGBColorSpace;
+          tex.flipY = true;
+          tex.needsUpdate = true;
+          plainTextures.set(texRef, tex);
+        }
+        mat.map = tex;
+      }
+      mat.needsUpdate = true;
+    }
+  }
+
+  for (const mesh of meshes) {
+    const isShell = mesh.userData.isTransparentOverlayShell === true;
+    const mat = mesh.material;
+    if (Array.isArray(mat)) {
+      mat.forEach((m) =>
+        configureAvatarMaterial(m, isShell || overlayShellMaterials.has(m.name))
+      );
+    } else if (mat) {
+      configureAvatarMaterial(mat, isShell || overlayShellMaterials.has(mat.name));
+    }
+    if (isShell) {
+      mesh.renderOrder = 2;
+    }
+  }
 
   const rig = new AvatarRig(meshes, totalHeight, 0.72);
   rig.root.name = `avatar_${payload.user.name}`;

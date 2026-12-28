@@ -188,9 +188,14 @@ export class AvatarRig {
     const size = combined.getSize(new THREE.Vector3());
     const center = combined.getCenter(new THREE.Vector3());
 
-    let bestMesh = source[0].mesh;
-    let bestHeight = source[0].height;
-    for (const entry of source) {
+    const nonOverlaySource = source.filter(
+      (entry) => entry.mesh.userData.isTransparentOverlayShell !== true
+    );
+    const pickPool = nonOverlaySource.length > 0 ? nonOverlaySource : source;
+
+    let bestMesh = pickPool[0].mesh;
+    let bestHeight = pickPool[0].height;
+    for (const entry of pickPool) {
       if (entry.height > bestHeight) {
         bestHeight = entry.height;
         bestMesh = entry.mesh;
