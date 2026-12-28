@@ -2,6 +2,47 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'transparent';
+export type LightingPreset = 'bright' | 'soft' | 'flat';
+
+interface PresetConfig {
+  ambient: number;
+  hemi: number;
+  hemiSky: number;
+  hemiGround: number;
+  key: number;
+  fill: number;
+  rim: number;
+}
+
+const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
+  bright: {
+    ambient: 0.55,
+    hemi: 0.3,
+    hemiSky: 0xffffff,
+    hemiGround: 0xd4dce8,
+    key: 0.85,
+    fill: 0.35,
+    rim: 0.35,
+  },
+  soft: {
+    ambient: 0.28,
+    hemi: 0.34,
+    hemiSky: 0xf8fbff,
+    hemiGround: 0x9aa6bd,
+    key: 1.4,
+    fill: 0.48,
+    rim: 0.55,
+  },
+  flat: {
+    ambient: 1.0,
+    hemi: 0,
+    hemiSky: 0xffffff,
+    hemiGround: 0xffffff,
+    key: 0,
+    fill: 0,
+    rim: 0,
+  },
+};
 
 const BG_HEX: Record<Exclude<BackgroundMode, 'transparent'>, number> = {
   dark: 0x111215,
@@ -43,6 +84,15 @@ export class AvatarViewer {
   private readonly controls: OrbitControls;
   private readonly gridHelper: THREE.GridHelper;
 
+  private readonly ambientLight: THREE.AmbientLight;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly keyLight: THREE.DirectionalLight;
+  private readonly fillLight: THREE.DirectionalLight;
+  private readonly rimLight: THREE.DirectionalLight;
+
+  private lightingPreset: LightingPreset = 'bright';
+  private brightness = 1.0;
+
   private avatarRoot: THREE.Group | null = null;
   private defaultCameraPos = new THREE.Vector3(0, 3.6, 8.5);
   private defaultTarget = new THREE.Vector3(0, 2.7, 0);
@@ -68,8 +118,8 @@ export class AvatarViewer {
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.05;
+    // Keep neutral-cool whites crisp and prevent chroma/dark backgrounds from shifting
+    this.renderer.toneMapping = THREE.NoToneMapping;
 
     this.container.appendChild(this.renderer.domElement);
 
@@ -81,22 +131,26 @@ export class AvatarViewer {
     this.controls.target.copy(this.defaultTarget);
     this.controls.update();
 
-    // Clean 3-point lighting for crisp Roblox avatars
-    const hemiLight = new THREE.HemisphereLight(0xffffff, 0x3b4052, 1.35);
-    hemiLight.position.set(0, 12, 0);
-    this.scene.add(hemiLight);
+    this.ambientLight = new THREE.AmbientLight(0xffffff, 1);
+    this.scene.add(this.ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.4);
-    keyLight.position.set(5, 8, 7);
-    this.scene.add(keyLight);
+    this.hemiLight = new THREE.HemisphereLight(0xffffff, 0xd8e0ec, 1);
+    this.hemiLight.position.set(0, 12, 0);
+    this.scene.add(this.hemiLight);
 
-    const fillLight = new THREE.DirectionalLight(0xdce6ff, 0.55);
-    fillLight.position.set(-6, 4, 4);
-    this.scene.add(fillLight);
+    this.keyLight = new THREE.DirectionalLight(0xffffff, 1);
+    this.keyLight.position.set(2.5, 5.5, 8.5);
+    this.scene.add(this.keyLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.7);
-    rimLight.position.set(0, 6, -8);
-    this.scene.add(rimLight);
+    this.fillLight = new THREE.DirectionalLight(0xf0f5ff, 1);
+    this.fillLight.position.set(-6, 3.5, 5);
+    this.scene.add(this.fillLight);
+
+    this.rimLight = new THREE.DirectionalLight(0xffffff, 1);
+    this.rimLight.position.set(0, 5.5, -7.5);
+    this.scene.add(this.rimLight);
+
+    this.applyLighting();
 
     // Subtle ground grid (hidden in chroma/transparent modes)
     this.gridHelper = new THREE.GridHelper(12, 12, 0x2f3340, 0x1e2028);
@@ -107,6 +161,29 @@ export class AvatarViewer {
 
     window.addEventListener('resize', this.handleResize);
     this.animate();
+  }
+
+  private applyLighting(): void {
+    const cfg = LIGHTING_PRESETS[this.lightingPreset];
+    const b = this.brightness;
+
+    this.ambientLight.intensity = cfg.ambient * b;
+    this.hemiLight.color.setHex(cfg.hemiSky);
+    this.hemiLight.groundColor.setHex(cfg.hemiGround);
+    this.hemiLight.intensity = cfg.hemi * b;
+    this.keyLight.intensity = cfg.key * b;
+    this.fillLight.intensity = cfg.fill * b;
+    this.rimLight.intensity = cfg.rim * b;
+  }
+
+  public setLightingPreset(preset: LightingPreset): void {
+    this.lightingPreset = preset;
+    this.applyLighting();
+  }
+
+  public setBrightness(value: number): void {
+    this.brightness = Math.min(1.6, Math.max(0.5, value));
+    this.applyLighting();
   }
 
   public setAvatar(root: THREE.Group): void {

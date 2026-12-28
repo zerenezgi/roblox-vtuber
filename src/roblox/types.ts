@@ -47,10 +47,19 @@ export interface AvatarFetchPayload {
   mtlText: string;
 }
 
+export interface MeshGroupInfo {
+  name: string;
+  minY: number;
+  maxY: number;
+  centerY: number;
+  height: number;
+}
+
 export interface LoadedAvatarResult {
   root: THREE.Group;
   user: RobloxUser;
   avatarType: string;
   groupNames: string[];
+  groups: MeshGroupInfo[];
   boundingBox: THREE.Box3;
 }

@@ -1,15 +1,15 @@
 import * as THREE from 'three';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
-import type { AvatarFetchPayload, LoadedAvatarResult } from './types';
+import type { AvatarFetchPayload, LoadedAvatarResult, MeshGroupInfo } from './types';
 
 const HASH_RESOURCE_PATH = '/api/roblox/hash/';
 
 /**
  * Cleans up Roblox MTL quirks before Three.js MTLLoader parses it:
- * - Removes `map_d` entries when they reference the same RGBA texture as `map_Kd`
- *   (Three.js treats `map_d` as grayscale luminance alpha, which breaks opaque avatars).
- * - Normalizes overly dark `Ka` values so materials respond cleanly to lighting.
+ * - Removes `map_d` entries (Roblox uses RGBA diffuse PNGs; Three.js treats `map_d`
+ *   as grayscale luminance alpha, which breaks opaque avatars).
+ * - Removes redundant `map_Ka` entries so ambient maps do not tint or darken textures.
  */
 function preprocessRobloxMtl(mtlText: string): string {
   const lines = mtlText.split(/\r?\n/);
@@ -31,13 +31,18 @@ function preprocessRobloxMtl(mtlText: string): string {
       continue;
     }
 
+    if (trimmed.startsWith('map_Ka ')) {
+      const mapKa = trimmed.slice('map_Ka '.length).trim();
+      output.push(`# stripped map_Ka ${mapKa}`);
+      continue;
+    }
+
     if (trimmed.startsWith('map_d ')) {
       const mapD = trimmed.slice('map_d '.length).trim();
       if (currentMapKd && mapD === currentMapKd) {
         output.push(`# stripped duplicate map_d ${mapD}`);
         continue;
       }
-      // Roblox uses RGBA diffuse PNGs; skip map_d to avoid inverted/translucent artifacts
       output.push(`# stripped map_d ${mapD}`);
       continue;
     }
@@ -58,11 +63,12 @@ function configureAvatarMaterial(mat: THREE.Material): void {
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
       mat.map.needsUpdate = true;
+      // Roblox bakes full colors into map_Kd; reset Kd tint (e.g. 1,1,0.8 or 0.64,0.64,0.65)
+      mat.color.setHex(0xffffff);
     }
-    mat.shininess = 18;
-    mat.specular = new THREE.Color(0x1e2028);
+    mat.shininess = 10;
+    mat.specular = new THREE.Color(0x0c0d10);
     mat.side = THREE.DoubleSide;
-    // Allow crisp alpha cutout for hair/accessories without breaking opaque body meshes
     if (mat.transparent && mat.opacity >= 0.99) {
       mat.transparent = false;
     }
@@ -71,6 +77,7 @@ function configureAvatarMaterial(mat: THREE.Material): void {
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
       mat.map.needsUpdate = true;
+      mat.color.setHex(0xffffff);
     }
     mat.roughness = 0.72;
     mat.metalness = 0.04;
@@ -126,11 +133,31 @@ export async function loadAvatarFromPayload(
 
   const boundingBox = new THREE.Box3().setFromObject(root);
 
+  const groups: MeshGroupInfo[] = [];
+  parsedGroup.traverse((child) => {
+    if (child instanceof THREE.Mesh) {
+      const box = new THREE.Box3().setFromObject(child);
+      const minY = Number(box.min.y.toFixed(3));
+      const maxY = Number(box.max.y.toFixed(3));
+      const height = Number((box.max.y - box.min.y).toFixed(3));
+      const centerY = Number(((box.min.y + box.max.y) * 0.5).toFixed(3));
+      groups.push({
+        name: child.name || 'UnnamedMesh',
+        minY,
+        maxY,
+        centerY,
+        height,
+      });
+    }
+  });
+  groups.sort((a, b) => b.minY - a.minY);
+
   return {
     root,
     user: payload.user,
     avatarType: payload.meta?.playerAvatarType ?? 'Unknown',
     groupNames,
+    groups,
     boundingBox,
   };
 }

@@ -1,7 +1,11 @@
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
-import { AvatarViewer, type BackgroundMode } from './scene/viewer';
+import {
+  AvatarViewer,
+  type BackgroundMode,
+  type LightingPreset,
+} from './scene/viewer';
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) {
@@ -59,6 +63,30 @@ app.innerHTML = `
     </section>
 
     <section class="section">
+      <div class="label">Lighting</div>
+      <div class="segmented segmented-3" role="group" aria-label="Lighting preset">
+        <button class="seg-btn active" type="button" data-light-preset="bright">Bright</button>
+        <button class="seg-btn" type="button" data-light-preset="soft">Soft</button>
+        <button class="seg-btn" type="button" data-light-preset="flat">Flat</button>
+      </div>
+      <div class="slider-row">
+        <div class="slider-header">
+          <label class="slider-label" for="brightness-slider">Brightness</label>
+          <span id="brightness-value" class="mono">100%</span>
+        </div>
+        <input
+          id="brightness-slider"
+          class="slider"
+          type="range"
+          min="0.50"
+          max="1.60"
+          step="0.05"
+          value="1.00"
+        />
+      </div>
+    </section>
+
+    <section class="section">
       <div class="label">Background</div>
       <div class="segmented" role="group" aria-label="Background mode">
         <button class="seg-btn active" type="button" data-bg-mode="dark">Dark</button>
@@ -91,6 +119,11 @@ const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
 const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
 const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
 const resetCameraBtn = document.querySelector<HTMLButtonElement>('#reset-camera-btn')!;
+const lightButtons = Array.from(
+  document.querySelectorAll<HTMLButtonElement>('[data-light-preset]')
+);
+const brightnessSlider = document.querySelector<HTMLInputElement>('#brightness-slider')!;
+const brightnessValue = document.querySelector<HTMLSpanElement>('#brightness-value')!;
 const bgButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-bg-mode]')
 );
@@ -111,7 +144,24 @@ function setPanelVisible(visible: boolean): void {
 
 function setBackgroundMode(mode: BackgroundMode): void {
   viewer.setBackground(mode);
-  for (const btn of bgButtons) {
+  for (const btn of lightButtons) {
+  btn.addEventListener('click', () => {
+    const preset = btn.dataset.lightPreset as LightingPreset | undefined;
+    if (!preset) return;
+    viewer.setLightingPreset(preset);
+    for (const b of lightButtons) {
+      b.classList.toggle('active', b.dataset.lightPreset === preset);
+    }
+  });
+}
+
+brightnessSlider.addEventListener('input', () => {
+  const value = Number.parseFloat(brightnessSlider.value);
+  viewer.setBrightness(value);
+  brightnessValue.textContent = `${Math.round(value * 100)}%`;
+});
+
+for (const btn of bgButtons) {
     btn.classList.toggle('active', btn.dataset.bgMode === mode);
   }
 }
@@ -145,8 +195,10 @@ form.addEventListener('submit', async (event) => {
     infoDisplayName.textContent = result.user.displayName;
     infoUsername.textContent = `@${result.user.name}`;
     infoType.textContent = result.avatarType;
-    infoGroups.textContent = String(result.groupNames.length);
+    infoGroups.textContent = String(result.groups.length);
     avatarInfo.hidden = false;
+
+    console.table(result.groups);
 
     setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
   } catch (err) {
@@ -157,6 +209,23 @@ form.addEventListener('submit', async (event) => {
     loadBtn.disabled = false;
     loadBtn.textContent = 'Load';
   }
+});
+
+for (const btn of lightButtons) {
+  btn.addEventListener('click', () => {
+    const preset = btn.dataset.lightPreset as LightingPreset | undefined;
+    if (!preset) return;
+    viewer.setLightingPreset(preset);
+    for (const b of lightButtons) {
+      b.classList.toggle('active', b.dataset.lightPreset === preset);
+    }
+  });
+}
+
+brightnessSlider.addEventListener('input', () => {
+  const value = Number.parseFloat(brightnessSlider.value);
+  viewer.setBrightness(value);
+  brightnessValue.textContent = `${Math.round(value * 100)}%`;
 });
 
 for (const btn of bgButtons) {
