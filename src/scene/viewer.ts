@@ -10,6 +10,21 @@ export interface SurfacePickHit {
   object: THREE.Object3D;
 }
 
+export interface ScreenBox {
+  minX: number;
+  maxX: number;
+  minY: number;
+  maxY: number;
+}
+
+export interface RegionPickResult {
+  kind: 'click' | 'box';
+  clickHit?: SurfacePickHit;
+  boxHits: SurfacePickHit[];
+  screenBox?: ScreenBox;
+  viewportRect: DOMRect;
+}
+
 interface PresetConfig {
   ambient: number;
   hemi: number;
@@ -133,6 +148,7 @@ export class AvatarViewer {
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
+  private readonly marqueeEl: HTMLDivElement;
 
   private lightingPreset: LightingPreset = 'bright';
   private brightness = 1.0;
@@ -141,8 +157,10 @@ export class AvatarViewer {
 
   private pickMode = false;
   private onMeshPick: ((meshName: string) => void) | null = null;
-  private pointPickTarget: THREE.Object3D | null = null;
-  private onPointPick: ((hit: SurfacePickHit) => void) | null = null;
+  private regionPickTarget: THREE.Object3D | null = null;
+  private onRegionPick: ((result: RegionPickResult) => void) | null = null;
+  private regionPickColor = '#38bdf8';
+  private isDraggingRegion = false;
   private pointerDownPos = { x: 0, y: 0 };
 
   private avatarRoot: THREE.Group | null = null;
@@ -176,6 +194,11 @@ export class AvatarViewer {
     this.renderer.toneMapping = THREE.NoToneMapping;
 
     this.container.appendChild(this.renderer.domElement);
+
+    this.marqueeEl = document.createElement('div');
+    this.marqueeEl.className = 'marquee-box';
+    this.marqueeEl.hidden = true;
+    this.container.appendChild(this.marqueeEl);
 
     this.controls = new OrbitControls(this.camera, this.renderer.domElement);
     this.controls.enableDamping = true;
@@ -218,7 +241,9 @@ export class AvatarViewer {
 
     window.addEventListener('resize', this.handleResize);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.addEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.addEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.addEventListener('pointercancel', this.handlePointerCancel);
     this.animate();
   }
 
@@ -268,26 +293,46 @@ export class AvatarViewer {
     this.pickMode = enabled;
     this.onMeshPick = enabled && onPick ? onPick : null;
     if (enabled) {
-      this.pointPickTarget = null;
-      this.onPointPick = null;
+      this.regionPickTarget = null;
+      this.onRegionPick = null;
+      this.isDraggingRegion = false;
+      this.marqueeEl.hidden = true;
+      this.controls.enabled = true;
     }
     this.renderer.domElement.style.cursor =
-      enabled || this.pointPickTarget ? 'crosshair' : '';
+      enabled || this.regionPickTarget ? 'crosshair' : '';
   }
 
   public getRenderer(): THREE.WebGLRenderer {
     return this.renderer;
   }
 
-  public setPointPickTarget(
+  public getCamera(): THREE.PerspectiveCamera {
+    return this.camera;
+  }
+
+  public setRegionPickColor(color: string): void {
+    this.regionPickColor = color;
+    this.marqueeEl.style.borderColor = color;
+    this.marqueeEl.style.backgroundColor = `${color}24`;
+  }
+
+  public setRegionPickTarget(
     target: THREE.Object3D | null,
-    onPick?: (hit: SurfacePickHit) => void
+    onPick?: (result: RegionPickResult) => void,
+    color = '#38bdf8'
   ): void {
-    this.pointPickTarget = target;
-    this.onPointPick = target && onPick ? onPick : null;
+    this.regionPickTarget = target;
+    this.onRegionPick = target && onPick ? onPick : null;
+    this.isDraggingRegion = false;
+    this.marqueeEl.hidden = true;
     if (target) {
       this.pickMode = false;
       this.onMeshPick = null;
+      this.controls.enabled = false;
+      this.setRegionPickColor(color);
+    } else {
+      this.controls.enabled = true;
     }
     this.renderer.domElement.style.cursor =
       target || this.pickMode ? 'crosshair' : '';
@@ -351,17 +396,130 @@ export class AvatarViewer {
     this.syncNeckGuideVisibility();
   }
 
+  private raycastRegionAt(
+    clientX: number,
+    clientY: number,
+    rect: DOMRect
+  ): SurfacePickHit | null {
+    if (!this.regionPickTarget) return null;
+    this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    const hits = this.raycaster.intersectObject(this.regionPickTarget, true);
+    for (const hit of hits) {
+      if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePinPick) {
+        return {
+          point: hit.point.clone(),
+          uv: hit.uv ? hit.uv.clone() : null,
+          object: hit.object,
+        };
+      }
+    }
+    return null;
+  }
+
   private handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
     this.pointerDownPos = { x: event.clientX, y: event.clientY };
+    if (this.regionPickTarget && this.onRegionPick) {
+      this.isDraggingRegion = true;
+      this.marqueeEl.hidden = true;
+      try {
+        this.renderer.domElement.setPointerCapture(event.pointerId);
+      } catch {
+        // Ignore if capture is unsupported
+      }
+    }
+  };
+
+  private handlePointerMove = (event: PointerEvent): void => {
+    if (!this.isDraggingRegion || !this.regionPickTarget) return;
+    const dx = event.clientX - this.pointerDownPos.x;
+    const dy = event.clientY - this.pointerDownPos.y;
+    if (Math.hypot(dx, dy) < 5) {
+      this.marqueeEl.hidden = true;
+      return;
+    }
+    const minX = Math.min(this.pointerDownPos.x, event.clientX);
+    const maxX = Math.max(this.pointerDownPos.x, event.clientX);
+    const minY = Math.min(this.pointerDownPos.y, event.clientY);
+    const maxY = Math.max(this.pointerDownPos.y, event.clientY);
+    this.marqueeEl.style.left = `${minX}px`;
+    this.marqueeEl.style.top = `${minY}px`;
+    this.marqueeEl.style.width = `${Math.max(1, maxX - minX)}px`;
+    this.marqueeEl.style.height = `${Math.max(1, maxY - minY)}px`;
+    this.marqueeEl.style.borderColor = this.regionPickColor;
+    this.marqueeEl.style.backgroundColor = `${this.regionPickColor}24`;
+    this.marqueeEl.hidden = false;
+  };
+
+  private handlePointerCancel = (): void => {
+    this.isDraggingRegion = false;
+    this.marqueeEl.hidden = true;
   };
 
   private handlePointerUp = (event: PointerEvent): void => {
     if (event.button !== 0) return;
-    if (
-      !this.pointPickTarget &&
-      (!this.pickMode || !this.avatarRoot || !this.onMeshPick)
-    ) {
+
+    if (this.isDraggingRegion) {
+      this.isDraggingRegion = false;
+      this.marqueeEl.hidden = true;
+      try {
+        if (this.renderer.domElement.hasPointerCapture(event.pointerId)) {
+          this.renderer.domElement.releasePointerCapture(event.pointerId);
+        }
+      } catch {
+        // Ignore release errors
+      }
+      if (!this.regionPickTarget || !this.onRegionPick) return;
+
+      const viewportRect = this.renderer.domElement.getBoundingClientRect();
+      const dx = event.clientX - this.pointerDownPos.x;
+      const dy = event.clientY - this.pointerDownPos.y;
+      if (Math.hypot(dx, dy) < 5) {
+        const clickHit = this.raycastRegionAt(
+          event.clientX,
+          event.clientY,
+          viewportRect
+        );
+        if (clickHit) {
+          this.onRegionPick({
+            kind: 'click',
+            clickHit,
+            boxHits: [clickHit],
+            viewportRect,
+          });
+        }
+        return;
+      }
+
+      const minX = Math.min(this.pointerDownPos.x, event.clientX);
+      const maxX = Math.max(this.pointerDownPos.x, event.clientX);
+      const minY = Math.min(this.pointerDownPos.y, event.clientY);
+      const maxY = Math.max(this.pointerDownPos.y, event.clientY);
+      const screenBox: ScreenBox = { minX, maxX, minY, maxY };
+
+      const boxHits: SurfacePickHit[] = [];
+      const steps = 10;
+      for (let iy = 0; iy <= steps; iy++) {
+        const y = minY + (maxY - minY) * (iy / steps);
+        for (let ix = 0; ix <= steps; ix++) {
+          const x = minX + (maxX - minX) * (ix / steps);
+          const hit = this.raycastRegionAt(x, y, viewportRect);
+          if (hit) boxHits.push(hit);
+        }
+      }
+
+      this.onRegionPick({
+        kind: 'box',
+        boxHits,
+        screenBox,
+        viewportRect,
+      });
+      return;
+    }
+
+    if (!this.pickMode || !this.avatarRoot || !this.onMeshPick) {
       return;
     }
 
@@ -374,23 +532,6 @@ export class AvatarViewer {
     this.pointerNdc.y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
 
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-
-    if (this.pointPickTarget && this.onPointPick) {
-      const hits = this.raycaster.intersectObject(this.pointPickTarget, true);
-      for (const hit of hits) {
-        if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePinPick) {
-          this.onPointPick({
-            point: hit.point.clone(),
-            uv: hit.uv ? hit.uv.clone() : null,
-            object: hit.object,
-          });
-          return;
-        }
-      }
-      return;
-    }
-
-    if (!this.avatarRoot || !this.onMeshPick) return;
     const hits = this.raycaster.intersectObject(this.avatarRoot, true);
 
     for (const hit of hits) {
@@ -431,7 +572,10 @@ export class AvatarViewer {
     window.cancelAnimationFrame(this.animationFrameId);
     window.removeEventListener('resize', this.handleResize);
     this.renderer.domElement.removeEventListener('pointerdown', this.handlePointerDown);
+    this.renderer.domElement.removeEventListener('pointermove', this.handlePointerMove);
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
+    this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
+    this.marqueeEl.remove();
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);

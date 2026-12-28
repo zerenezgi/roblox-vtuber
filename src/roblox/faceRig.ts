@@ -14,9 +14,17 @@ export interface UvTuple {
   v: number;
 }
 
+export interface UvRect {
+  minU: number;
+  maxU: number;
+  minV: number;
+  maxV: number;
+}
+
 export interface FacePinPoint {
   point: Vec3Tuple;
   uv: UvTuple;
+  uvRect?: UvRect;
 }
 
 export interface FaceAnchors {
@@ -113,12 +121,29 @@ function storageKey(username: string): string {
   return `${STORAGE_PREFIX}${username.trim().toLowerCase()}`;
 }
 
+function isValidUvRect(rect: UvRect | undefined): boolean {
+  if (!rect) return true;
+  return (
+    Number.isFinite(rect.minU) &&
+    Number.isFinite(rect.maxU) &&
+    Number.isFinite(rect.minV) &&
+    Number.isFinite(rect.maxV) &&
+    rect.minU >= 0 &&
+    rect.maxU <= 1 &&
+    rect.minV >= 0 &&
+    rect.maxV <= 1 &&
+    rect.maxU >= rect.minU &&
+    rect.maxV >= rect.minV
+  );
+}
+
 function isValidPin(
   pin: FacePinPoint | undefined,
   box: THREE.Box3,
   pad: number
 ): pin is FacePinPoint {
   if (!pin || !pin.point || !pin.uv) return false;
+  if (!isValidUvRect(pin.uvRect)) return false;
   const p = pin.point;
   const u = pin.uv;
   return (
@@ -1041,6 +1066,80 @@ export class ProceduralFaceRig {
     return bestId;
   }
 
+  public pickIslandsInScreenBox(
+    screenBox: { minX: number; maxX: number; minY: number; maxY: number },
+    viewportRect: DOMRect,
+    camera: THREE.Camera
+  ): number[] {
+    if (this.mode !== '3d-islands') return [];
+    this.headMesh.updateMatrixWorld(true);
+    const mw = this.headMesh.matrixWorld;
+    const minFrontZ = this.headCenter.z + this.headSize.z * 0.08;
+    const tmp = new THREE.Vector3();
+
+    const projectLocal = (x: number, y: number, z: number): { sx: number; sy: number } => {
+      tmp.set(x, y, z).applyMatrix4(mw).project(camera);
+      return {
+        sx: viewportRect.left + (tmp.x * 0.5 + 0.5) * viewportRect.width,
+        sy: viewportRect.top + (-tmp.y * 0.5 + 0.5) * viewportRect.height,
+      };
+    };
+
+    const selected: number[] = [];
+    for (const isl of this.islandMap.values()) {
+      if (isl.id < 1 || isl.center.z <= minFrontZ) continue;
+      const cProj = projectLocal(isl.center.x, isl.center.y, isl.center.z);
+      const centerInside =
+        cProj.sx >= screenBox.minX &&
+        cProj.sx <= screenBox.maxX &&
+        cProj.sy >= screenBox.minY &&
+        cProj.sy <= screenBox.maxY;
+
+      if (centerInside) {
+        selected.push(isl.id);
+        continue;
+      }
+
+      const b = isl.box;
+      let pMinX = Infinity;
+      let pMaxX = -Infinity;
+      let pMinY = Infinity;
+      let pMaxY = -Infinity;
+      for (const bx of [b.min.x, b.max.x]) {
+        for (const by of [b.min.y, b.max.y]) {
+          for (const bz of [b.min.z, b.max.z]) {
+            const p = projectLocal(bx, by, bz);
+            if (p.sx < pMinX) pMinX = p.sx;
+            if (p.sx > pMaxX) pMaxX = p.sx;
+            if (p.sy < pMinY) pMinY = p.sy;
+            if (p.sy > pMaxY) pMaxY = p.sy;
+          }
+        }
+      }
+
+      const islArea = Math.max(1, (pMaxX - pMinX) * (pMaxY - pMinY));
+      const ovW = Math.max(0, Math.min(pMaxX, screenBox.maxX) - Math.max(pMinX, screenBox.minX));
+      const ovH = Math.max(0, Math.min(pMaxY, screenBox.maxY) - Math.max(pMinY, screenBox.minY));
+      if ((ovW * ovH) / islArea >= 0.4) {
+        selected.push(isl.id);
+      }
+    }
+
+    return selected;
+  }
+
+  public getIslandsCombinedCenter(ids: number[]): Vec3Tuple | null {
+    if (this.mode !== '3d-islands' || ids.length === 0) return null;
+    const box = new THREE.Box3();
+    for (const id of ids) {
+      const isl = this.islandMap.get(id);
+      if (isl) box.union(isl.box);
+    }
+    if (box.isEmpty()) return null;
+    const c = box.getCenter(new THREE.Vector3());
+    return { x: c.x, y: c.y, z: c.z };
+  }
+
   public setPinnedIslands(
     leftIds: number[],
     rightIds: number[],
@@ -1091,10 +1190,15 @@ export class ProceduralFaceRig {
 
   public getAnchors(): FaceAnchors | null {
     if (!this.anchors) return null;
+    const clonePin = (p: FacePinPoint): FacePinPoint => ({
+      point: { ...p.point },
+      uv: { ...p.uv },
+      ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
+    });
     return {
-      leftEye: { point: { ...this.anchors.leftEye.point }, uv: { ...this.anchors.leftEye.uv } },
-      rightEye: { point: { ...this.anchors.rightEye.point }, uv: { ...this.anchors.rightEye.uv } },
-      mouth: { point: { ...this.anchors.mouth.point }, uv: { ...this.anchors.mouth.uv } },
+      leftEye: clonePin(this.anchors.leftEye),
+      rightEye: clonePin(this.anchors.rightEye),
+      mouth: clonePin(this.anchors.mouth),
       source: this.anchors.source,
     };
   }
@@ -1212,11 +1316,16 @@ export class ProceduralFaceRig {
   ): FaceAnchors {
     const leftEye = pLeft.point.x <= pRight.point.x ? pLeft : pRight;
     const rightEye = pLeft.point.x <= pRight.point.x ? pRight : pLeft;
+    const clonePin = (p: FacePinPoint): FacePinPoint => ({
+      point: { ...p.point },
+      uv: { ...p.uv },
+      ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
+    });
 
     this.anchors = {
-      leftEye: { point: { ...leftEye.point }, uv: { ...leftEye.uv } },
-      rightEye: { point: { ...rightEye.point }, uv: { ...rightEye.uv } },
-      mouth: { point: { ...pMouth.point }, uv: { ...pMouth.uv } },
+      leftEye: clonePin(leftEye),
+      rightEye: clonePin(rightEye),
+      mouth: clonePin(pMouth),
       source: 'saved',
     };
     this.pendingAutoDetect = false;
@@ -1738,36 +1847,60 @@ export class ProceduralFaceRig {
     };
   }
 
+  private boxFromUvRect(pin: FacePinPoint): FeatureBox2D | null {
+    if (!pin.uvRect || this.texW <= 0 || this.texH <= 0) return null;
+    const p1 = this.uvToPx({ u: pin.uvRect.minU, v: pin.uvRect.minV });
+    const p2 = this.uvToPx({ u: pin.uvRect.maxU, v: pin.uvRect.maxV });
+    const x0 = Math.max(0, Math.min(this.texW - 2, Math.min(p1.px, p2.px)));
+    const y0 = Math.max(0, Math.min(this.texH - 2, Math.min(p1.py, p2.py)));
+    const x1 = Math.max(x0 + 1, Math.min(this.texW - 1, Math.max(p1.px, p2.px)));
+    const y1 = Math.max(y0 + 1, Math.min(this.texH - 1, Math.max(p1.py, p2.py)));
+    const orient = this.computeLocalUvOrientation(pin.point);
+    return {
+      x: x0,
+      y: y0,
+      w: Math.max(2, x1 - x0 + 1),
+      h: Math.max(2, y1 - y0 + 1),
+      ...orient,
+    };
+  }
+
   private buildBoxesFromAnchors(): void {
     if (!this.anchors || !this.origImageData || !this.frontUvRect) return;
 
     const skin = this.sampleSkinMedianInFrontRect();
     if (!skin) return;
 
-    this.leftEyeBox = this.detectBoxIn2D(
-      this.anchors.leftEye,
-      'eye',
-      skin.skinR,
-      skin.skinG,
-      skin.skinB,
-      skin.skinLuma
-    );
-    this.rightEyeBox = this.detectBoxIn2D(
-      this.anchors.rightEye,
-      'eye',
-      skin.skinR,
-      skin.skinG,
-      skin.skinB,
-      skin.skinLuma
-    );
-    this.mouthBox = this.detectBoxIn2D(
-      this.anchors.mouth,
-      'mouth',
-      skin.skinR,
-      skin.skinG,
-      skin.skinB,
-      skin.skinLuma
-    );
+    this.leftEyeBox =
+      this.boxFromUvRect(this.anchors.leftEye) ??
+      this.detectBoxIn2D(
+        this.anchors.leftEye,
+        'eye',
+        skin.skinR,
+        skin.skinG,
+        skin.skinB,
+        skin.skinLuma
+      );
+    this.rightEyeBox =
+      this.boxFromUvRect(this.anchors.rightEye) ??
+      this.detectBoxIn2D(
+        this.anchors.rightEye,
+        'eye',
+        skin.skinR,
+        skin.skinG,
+        skin.skinB,
+        skin.skinLuma
+      );
+    this.mouthBox =
+      this.boxFromUvRect(this.anchors.mouth) ??
+      this.detectBoxIn2D(
+        this.anchors.mouth,
+        'mouth',
+        skin.skinR,
+        skin.skinG,
+        skin.skinB,
+        skin.skinLuma
+      );
 
     console.log('[face-rig] 2d-canvas:', {
       canvasReady: this.textureReady,
@@ -1835,43 +1968,215 @@ export class ProceduralFaceRig {
     }
   }
 
+  private getPreviewTransform(pw: number, ph: number): {
+    rect: PixelRect;
+    scale: number;
+    dx: number;
+    dy: number;
+    dw: number;
+    dh: number;
+  } | null {
+    if (!this.frontUvRect) return null;
+    const rect = this.frontUvRect;
+    const scale = Math.min(pw / rect.w, ph / rect.h);
+    const dw = rect.w * scale;
+    const dh = rect.h * scale;
+    const dx = (pw - dw) * 0.5;
+    const dy = (ph - dh) * 0.5;
+    return { rect, scale, dx, dy, dw, dh };
+  }
+
+  public previewDragToPin(
+    x0: number,
+    y0: number,
+    x1: number,
+    y1: number,
+    isBox: boolean
+  ): FacePinPoint | null {
+    if (
+      this.mode !== '2d-canvas' ||
+      !this.textureReady ||
+      !this.previewCanvas ||
+      !this.frontUvRect
+    ) {
+      return null;
+    }
+    const tf = this.getPreviewTransform(
+      this.previewCanvas.width,
+      this.previewCanvas.height
+    );
+    if (!tf) return null;
+
+    const toOrigPx = (cx: number, cy: number) => ({
+      px: THREE.MathUtils.clamp(
+        tf.rect.minX + (cx - tf.dx) / tf.scale,
+        tf.rect.minX,
+        tf.rect.maxX
+      ),
+      py: THREE.MathUtils.clamp(
+        tf.rect.minY + (cy - tf.dy) / tf.scale,
+        tf.rect.minY,
+        tf.rect.maxY
+      ),
+    });
+
+    const a = toOrigPx(Math.min(x0, x1), Math.min(y0, y1));
+    const b = toOrigPx(Math.max(x0, x1), Math.max(y0, y1));
+    const minPx = Math.min(a.px, b.px);
+    const maxPx = Math.max(a.px, b.px);
+    const minPy = Math.min(a.py, b.py);
+    const maxPy = Math.max(a.py, b.py);
+    const centerPx = (minPx + maxPx) * 0.5;
+    const centerPy = (minPy + maxPy) * 0.5;
+
+    const frontMidX = tf.rect.minX + tf.rect.w * 0.5;
+    const frontMidY = tf.rect.minY + tf.rect.h * 0.5;
+    const approxPoint: Vec3Tuple = {
+      x:
+        this.headCenter.x +
+        ((centerPx - frontMidX) / Math.max(tf.rect.w, 1)) * this.headSize.x,
+      y:
+        this.headCenter.y +
+        ((frontMidY - centerPy) / Math.max(tf.rect.h, 1)) * this.headSize.y,
+      z: this.headBox.max.z,
+    };
+
+    const centerUv = this.pxToUv(centerPx, centerPy);
+    if (!isBox) {
+      return { point: approxPoint, uv: centerUv };
+    }
+
+    const uvA = this.pxToUv(minPx, minPy);
+    const uvB = this.pxToUv(maxPx, maxPy);
+    return {
+      point: approxPoint,
+      uv: centerUv,
+      uvRect: {
+        minU: Math.min(uvA.u, uvB.u),
+        maxU: Math.max(uvA.u, uvB.u),
+        minV: Math.min(uvA.v, uvB.v),
+        maxV: Math.max(uvA.v, uvB.v),
+      },
+    };
+  }
+
+  public renderPreviewSnapshot(
+    draftPins?: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }>,
+    liveDrag?: { x0: number; y0: number; x1: number; y1: number; color: string }
+  ): void {
+    if (
+      this.mode !== '2d-canvas' ||
+      !this.previewCanvas ||
+      !this.previewCtx ||
+      !this.origCanvas
+    ) {
+      return;
+    }
+
+    const pw = this.previewCanvas.width;
+    const ph = this.previewCanvas.height;
+    const tf = this.getPreviewTransform(pw, ph);
+    if (!tf) return;
+
+    const pCtx = this.previewCtx;
+    pCtx.clearRect(0, 0, pw, ph);
+    pCtx.fillStyle = '#0d0e12';
+    pCtx.fillRect(0, 0, pw, ph);
+    pCtx.imageSmoothingEnabled = true;
+    pCtx.drawImage(
+      this.origCanvas,
+      tf.rect.minX,
+      tf.rect.minY,
+      tf.rect.w,
+      tf.rect.h,
+      tf.dx,
+      tf.dy,
+      tf.dw,
+      tf.dh
+    );
+
+    const drawDraft = (pin: FacePinPoint | undefined, color: string) => {
+      if (!pin) return;
+      pCtx.save();
+      pCtx.strokeStyle = color;
+      pCtx.fillStyle = `${color}28`;
+      pCtx.lineWidth = 1.5;
+      if (pin.uvRect) {
+        const p1 = this.uvToPx({ u: pin.uvRect.minU, v: pin.uvRect.minV });
+        const p2 = this.uvToPx({ u: pin.uvRect.maxU, v: pin.uvRect.maxV });
+        const rx = tf.dx + (Math.min(p1.px, p2.px) - tf.rect.minX) * tf.scale;
+        const ry = tf.dy + (Math.min(p1.py, p2.py) - tf.rect.minY) * tf.scale;
+        const rw = Math.max(2, (Math.abs(p2.px - p1.px) + 1) * tf.scale);
+        const rh = Math.max(2, (Math.abs(p2.py - p1.py) + 1) * tf.scale);
+        pCtx.fillRect(rx, ry, rw, rh);
+        pCtx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+      } else {
+        const pt = this.uvToPx(pin.uv);
+        const cx = tf.dx + (pt.px - tf.rect.minX) * tf.scale;
+        const cy = tf.dy + (pt.py - tf.rect.minY) * tf.scale;
+        pCtx.beginPath();
+        pCtx.arc(cx, cy, 4, 0, Math.PI * 2);
+        pCtx.fill();
+        pCtx.stroke();
+      }
+      pCtx.restore();
+    };
+
+    if (draftPins) {
+      drawDraft(draftPins.leftEye, '#38bdf8');
+      drawDraft(draftPins.rightEye, '#34d399');
+      drawDraft(draftPins.mouth, '#fb7185');
+    }
+
+    if (liveDrag) {
+      const rx = Math.min(liveDrag.x0, liveDrag.x1);
+      const ry = Math.min(liveDrag.y0, liveDrag.y1);
+      const rw = Math.abs(liveDrag.x1 - liveDrag.x0);
+      const rh = Math.abs(liveDrag.y1 - liveDrag.y0);
+      if (rw >= 2 || rh >= 2) {
+        pCtx.save();
+        pCtx.strokeStyle = liveDrag.color;
+        pCtx.fillStyle = `${liveDrag.color}28`;
+        pCtx.lineWidth = 1.5;
+        pCtx.setLineDash([4, 3]);
+        pCtx.fillRect(rx, ry, rw, rh);
+        pCtx.strokeRect(rx + 0.5, ry + 0.5, Math.max(1, rw - 1), Math.max(1, rh - 1));
+        pCtx.restore();
+      }
+    }
+  }
+
   private renderMiniPreview(): void {
     if (
       !this.previewCanvas ||
       !this.previewCtx ||
-      !this.workCanvas ||
-      !this.frontUvRect
+      !this.workCanvas
     ) {
       return;
     }
 
     const pCanvas = this.previewCanvas;
     const pCtx = this.previewCtx;
-    const rect = this.frontUvRect;
     const pw = pCanvas.width;
     const ph = pCanvas.height;
+    const tf = this.getPreviewTransform(pw, ph);
+    if (!tf) return;
 
     pCtx.clearRect(0, 0, pw, ph);
     pCtx.fillStyle = '#0d0e12';
     pCtx.fillRect(0, 0, pw, ph);
 
-    const scale = Math.min(pw / rect.w, ph / rect.h);
-    const dw = rect.w * scale;
-    const dh = rect.h * scale;
-    const dx = (pw - dw) * 0.5;
-    const dy = (ph - dh) * 0.5;
-
     pCtx.imageSmoothingEnabled = true;
     pCtx.drawImage(
       this.workCanvas,
-      rect.minX,
-      rect.minY,
-      rect.w,
-      rect.h,
-      dx,
-      dy,
-      dw,
-      dh
+      tf.rect.minX,
+      tf.rect.minY,
+      tf.rect.w,
+      tf.rect.h,
+      tf.dx,
+      tf.dy,
+      tf.dw,
+      tf.dh
     );
   }
 

@@ -163,7 +163,10 @@ app.innerHTML = `
       </div>
 
       <div id="pin-guide" class="pin-guide" hidden>
-        <span id="pin-step-text" class="pin-step-text">1/3 Click Left Eye</span>
+        <div class="pin-step-wrap">
+          <span id="pin-step-dot" class="pin-dot"></span>
+          <span id="pin-step-text" class="pin-step-text">1/3 Drag or click Left Eye</span>
+        </div>
         <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
       </div>
 
@@ -184,7 +187,8 @@ app.innerHTML = `
           <span id="face-mode-label" class="subtle-note">3D Island Scale</span>
 
           <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
-            <canvas id="face-uv-preview" class="uv-preview-canvas" width="120" height="120"></canvas>
+            <canvas id="face-uv-preview" class="uv-preview-canvas" width="160" height="160"></canvas>
+            <span id="uv-preview-hint" class="subtle-note" hidden>Drag a box on 3D face or here</span>
           </div>
 
           <div class="slider-row">
@@ -383,13 +387,16 @@ const faceSection = document.querySelector<HTMLElement>('#face-section')!;
 const faceModeButtons = Array.from(
   document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
 );
+const faceSettingsDetails = document.querySelector<HTMLDetailsElement>('#face-settings-details')!;
 const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
 const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
 const faceModeLabel = document.querySelector<HTMLSpanElement>('#face-mode-label')!;
 const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
 const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
+const uvPreviewHint = document.querySelector<HTMLSpanElement>('#uv-preview-hint')!;
 const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
 const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
+const pinStepDot = document.querySelector<HTMLSpanElement>('#pin-step-dot')!;
 const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
 const pinCancelBtn = document.querySelector<HTMLButtonElement>('#pin-cancel-btn')!;
 const faceIntensitySlider = document.querySelector<HTMLInputElement>('#face-intensity-slider')!;
@@ -440,7 +447,15 @@ let faceRigEnabled = true;
 let showFaceBoxes = false;
 let activePinStep: 0 | 1 | 2 | 3 = 0;
 let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
-let collectedIslandIds: Partial<{ leftEye: number; rightEye: number; mouth: number }> = {};
+let collectedIslandIds: Partial<{ leftEye: number[]; rightEye: number[]; mouth: number[] }> = {};
+let isDraggingUvPreview = false;
+let uvPreviewDragStart = { x: 0, y: 0 };
+
+const PIN_STEP_META: Record<1 | 2 | 3, { label: string; color: string }> = {
+  1: { label: '1/3 Drag or click Left Eye', color: '#38bdf8' },
+  2: { label: '2/3 Drag or click Right Eye', color: '#34d399' },
+  3: { label: '3/3 Drag or click Mouth', color: '#fb7185' },
+};
 let activeGuideRadius = 0.85;
 let backgroundMode: BackgroundMode = 'dark';
 let guideEnabled = true;
@@ -522,16 +537,85 @@ function updateFaceSourcePill(source: FaceAnchors['source']): void {
   }
 }
 
+function syncUvPreviewVisibility(): void {
+  const is2D = activeFaceRig?.getMode() === '2d-canvas';
+  const pinning2D = activePinStep > 0 && is2D;
+  faceUvPreviewWrap.hidden = !(is2D && (showFaceBoxes || pinning2D));
+  uvPreviewHint.hidden = !pinning2D;
+  faceUvPreviewCanvas.classList.toggle('pinning', pinning2D);
+}
+
+function syncPinStepUI(): void {
+  if (activePinStep === 0) return;
+  const meta = PIN_STEP_META[activePinStep];
+  pinStepText.textContent = meta.label;
+  pinStepDot.style.background = meta.color;
+  viewer.setRegionPickColor(meta.color);
+  if (activeFaceRig?.getMode() === '2d-canvas') {
+    activeFaceRig.renderPreviewSnapshot(collectedPins);
+  }
+}
+
 function cancelPinFace(): void {
   activePinStep = 0;
   collectedPins = {};
   collectedIslandIds = {};
+  isDraggingUvPreview = false;
   pinGuide.hidden = true;
   pinFaceBtn.classList.remove('btn-active');
-  viewer.setPointPickTarget(null);
+  viewer.setRegionPickTarget(null);
   activeFaceRig?.clearPinMarkers();
   activeFaceRig?.setPinningPaused(false);
   activeRig?.setHeadAccessoriesHidden(false);
+  syncUvPreviewVisibility();
+}
+
+function commit2DPinStep(pin: FacePinPoint): void {
+  if (!activeFaceRig || !activeRig || activePinStep === 0) return;
+  const markerPoints = () => ({
+    leftEye: collectedPins.leftEye?.point,
+    rightEye: collectedPins.rightEye?.point,
+    mouth: collectedPins.mouth?.point,
+  });
+
+  if (activePinStep === 1) {
+    collectedPins.leftEye = pin;
+    activeFaceRig.showPinMarkers(markerPoints());
+    activePinStep = 2;
+    syncPinStepUI();
+  } else if (activePinStep === 2) {
+    collectedPins.rightEye = pin;
+    activeFaceRig.showPinMarkers(markerPoints());
+    activePinStep = 3;
+    syncPinStepUI();
+  } else if (activePinStep === 3) {
+    collectedPins.mouth = pin;
+    activeFaceRig.showPinMarkers(markerPoints());
+    const rigRef = activeFaceRig;
+    const saved = rigRef.setPinnedAnchors(
+      collectedPins.leftEye!,
+      collectedPins.rightEye!,
+      collectedPins.mouth
+    );
+    updateFaceSourcePill(saved.source);
+    activePinStep = 0;
+    collectedPins = {};
+    collectedIslandIds = {};
+    isDraggingUvPreview = false;
+    pinGuide.hidden = true;
+    pinFaceBtn.classList.remove('btn-active');
+    viewer.setRegionPickTarget(null);
+    rigRef.setPinningPaused(false);
+    activeRig.setHeadAccessoriesHidden(false);
+    syncUvPreviewVisibility();
+    window.setTimeout(() => {
+      if (activeFaceRig === rigRef && activePinStep === 0) {
+        rigRef.clearPinMarkers();
+      }
+    }, 500);
+    rigRef.triggerTestBlink();
+    setStatus('Face boxes saved for this username.', 'ok');
+  }
 }
 
 function startPinFace(): void {
@@ -545,128 +629,160 @@ function startPinFace(): void {
   activePinStep = 1;
   collectedPins = {};
   collectedIslandIds = {};
+  isDraggingUvPreview = false;
   pinGuide.hidden = false;
-  pinStepText.textContent = '1/3 Click Left Eye';
   pinFaceBtn.classList.add('btn-active');
   activeRig.setHeadAccessoriesHidden(true);
   activeRig.resetHeadRotation();
   activeFaceRig.setPinningPaused(true);
 
+  if (activeFaceRig.getMode() === '2d-canvas') {
+    faceSettingsDetails.open = true;
+  }
+  syncUvPreviewVisibility();
+
   const headMesh = activeFaceRig.headMesh;
   activeFaceRig.clearPinMarkers();
+  syncPinStepUI();
 
-  viewer.setPointPickTarget(headMesh, (hit) => {
-    if (!activeFaceRig || !activeRig) return;
-    headMesh.updateMatrixWorld(true);
-    const localPt = headMesh.worldToLocal(hit.point.clone());
-    const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
+  viewer.setRegionPickTarget(
+    headMesh,
+    (result) => {
+      if (!activeFaceRig || !activeRig || activePinStep === 0) return;
+      headMesh.updateMatrixWorld(true);
 
-    const markerPoints = () => ({
-      leftEye: collectedPins.leftEye?.point,
-      rightEye: collectedPins.rightEye?.point,
-      mouth: collectedPins.mouth?.point,
-    });
+      const markerPoints = () => ({
+        leftEye: collectedPins.leftEye?.point,
+        rightEye: collectedPins.rightEye?.point,
+        mouth: collectedPins.mouth?.point,
+      });
 
-    if (activeFaceRig.getMode() === '3d-islands') {
-      const islandId = activeFaceRig.pickIslandFromHit(localTuple, hit.object);
-      if (islandId === null) {
-        setStatus('Click directly on the eye or mouth piece.', 'error');
+      if (activeFaceRig.getMode() === '3d-islands') {
+        let pickedIds: number[] = [];
+        let markerPt: { x: number; y: number; z: number } | null = null;
+
+        if (result.kind === 'click' && result.clickHit) {
+          const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
+          const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
+          const id = activeFaceRig.pickIslandFromHit(localTuple, result.clickHit.object);
+          if (id !== null) {
+            pickedIds = [id];
+            markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds) ?? localTuple;
+          }
+        } else if (result.kind === 'box' && result.screenBox) {
+          pickedIds = activeFaceRig.pickIslandsInScreenBox(
+            result.screenBox,
+            result.viewportRect,
+            viewer.getCamera()
+          );
+          if (pickedIds.length > 0) {
+            markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds);
+          }
+        }
+
+        if (pickedIds.length === 0 || !markerPt) {
+          setStatus('No face pieces selected. Drag around or click the eye/mouth.', 'error');
+          return;
+        }
+
+        const markerPin: FacePinPoint = {
+          point: markerPt,
+          uv: { u: 0.5, v: 0.5 },
+        };
+
+        if (activePinStep === 1) {
+          collectedIslandIds.leftEye = pickedIds;
+          collectedPins.leftEye = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          activePinStep = 2;
+          syncPinStepUI();
+        } else if (activePinStep === 2) {
+          collectedIslandIds.rightEye = pickedIds;
+          collectedPins.rightEye = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          activePinStep = 3;
+          syncPinStepUI();
+        } else if (activePinStep === 3) {
+          collectedIslandIds.mouth = pickedIds;
+          collectedPins.mouth = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          const rigRef = activeFaceRig;
+          const saved = rigRef.setPinnedIslands(
+            collectedIslandIds.leftEye!,
+            collectedIslandIds.rightEye!,
+            collectedIslandIds.mouth
+          );
+          updateFaceSourcePill(saved.source);
+          activePinStep = 0;
+          collectedPins = {};
+          collectedIslandIds = {};
+          pinGuide.hidden = true;
+          pinFaceBtn.classList.remove('btn-active');
+          viewer.setRegionPickTarget(null);
+          rigRef.setPinningPaused(false);
+          activeRig.setHeadAccessoriesHidden(false);
+          syncUvPreviewVisibility();
+          window.setTimeout(() => {
+            if (activeFaceRig === rigRef && activePinStep === 0) {
+              rigRef.clearPinMarkers();
+            }
+          }, 500);
+          rigRef.triggerTestBlink();
+          setStatus('Face pieces saved for this username.', 'ok');
+        }
         return;
       }
 
-      const markerPin: FacePinPoint = {
-        point: localTuple,
-        uv: { u: 0.5, v: 0.5 },
-      };
-
-      if (activePinStep === 1) {
-        collectedIslandIds.leftEye = islandId;
-        collectedPins.leftEye = markerPin;
-        activeFaceRig.showPinMarkers(markerPoints());
-        activePinStep = 2;
-        pinStepText.textContent = '2/3 Click Right Eye';
-      } else if (activePinStep === 2) {
-        collectedIslandIds.rightEye = islandId;
-        collectedPins.rightEye = markerPin;
-        activeFaceRig.showPinMarkers(markerPoints());
-        activePinStep = 3;
-        pinStepText.textContent = '3/3 Click Mouth';
-      } else if (activePinStep === 3) {
-        collectedIslandIds.mouth = islandId;
-        collectedPins.mouth = markerPin;
-        activeFaceRig.showPinMarkers(markerPoints());
-        const rigRef = activeFaceRig;
-        const saved = rigRef.setPinnedIslands(
-          [collectedIslandIds.leftEye!],
-          [collectedIslandIds.rightEye!],
-          [collectedIslandIds.mouth]
-        );
-        updateFaceSourcePill(saved.source);
-        activePinStep = 0;
-        collectedPins = {};
-        collectedIslandIds = {};
-        pinGuide.hidden = true;
-        pinFaceBtn.classList.remove('btn-active');
-        viewer.setPointPickTarget(null);
-        rigRef.setPinningPaused(false);
-        activeRig.setHeadAccessoriesHidden(false);
-        window.setTimeout(() => {
-          if (activeFaceRig === rigRef && activePinStep === 0) {
-            rigRef.clearPinMarkers();
-          }
-        }, 500);
-        rigRef.triggerTestBlink();
-        setStatus('Face pieces saved for this username.', 'ok');
-      }
-      return;
-    }
-
-    if (!hit.uv) {
-      setStatus('Clicked point has no UV coordinates.', 'error');
-      return;
-    }
-    const pin: FacePinPoint = {
-      point: localTuple,
-      uv: { u: hit.uv.x, v: hit.uv.y },
-    };
-
-    if (activePinStep === 1) {
-      collectedPins.leftEye = pin;
-      activeFaceRig.showPinMarkers(markerPoints());
-      activePinStep = 2;
-      pinStepText.textContent = '2/3 Click Right Eye';
-    } else if (activePinStep === 2) {
-      collectedPins.rightEye = pin;
-      activeFaceRig.showPinMarkers(markerPoints());
-      activePinStep = 3;
-      pinStepText.textContent = '3/3 Click Mouth';
-    } else if (activePinStep === 3) {
-      collectedPins.mouth = pin;
-      activeFaceRig.showPinMarkers(markerPoints());
-      const rigRef = activeFaceRig;
-      const saved = rigRef.setPinnedAnchors(
-        collectedPins.leftEye!,
-        collectedPins.rightEye!,
-        collectedPins.mouth
-      );
-      updateFaceSourcePill(saved.source);
-      activePinStep = 0;
-      collectedPins = {};
-      collectedIslandIds = {};
-      pinGuide.hidden = true;
-      pinFaceBtn.classList.remove('btn-active');
-      viewer.setPointPickTarget(null);
-      rigRef.setPinningPaused(false);
-      activeRig.setHeadAccessoriesHidden(false);
-      window.setTimeout(() => {
-        if (activeFaceRig === rigRef && activePinStep === 0) {
-          rigRef.clearPinMarkers();
+      // 2D Canvas Scale mode: exact UV box on drag, flood-fill point on short click
+      if (result.kind === 'click') {
+        if (!result.clickHit?.uv) {
+          setStatus('Clicked point has no UV coordinates.', 'error');
+          return;
         }
-      }, 500);
-      rigRef.triggerTestBlink();
-      setStatus('Face pins saved for this username.', 'ok');
-    }
-  });
+        const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
+        commit2DPinStep({
+          point: { x: localPt.x, y: localPt.y, z: localPt.z },
+          uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
+        });
+        return;
+      }
+
+      const uvHits = result.boxHits.filter((h) => h.uv !== null);
+      if (uvHits.length === 0) {
+        setStatus('No face surface inside box. Drag across the head.', 'error');
+        return;
+      }
+
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
+
+      for (const h of uvHits) {
+        const u = h.uv!.x;
+        const v = h.uv!.y;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        const lp = headMesh.worldToLocal(h.point.clone());
+        sumX += lp.x;
+        sumY += lp.y;
+        sumZ += lp.z;
+      }
+
+      const count = uvHits.length;
+      commit2DPinStep({
+        point: { x: sumX / count, y: sumY / count, z: sumZ / count },
+        uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
+        uvRect: { minU, maxU, minV, maxV },
+      });
+    },
+    PIN_STEP_META[1].color
+  );
 }
 
 function syncRigUI(): void {
@@ -835,7 +951,6 @@ form.addEventListener('submit', async (event) => {
       const rigMode = faceRig.getMode();
       faceModeLabel.textContent =
         rigMode === '3d-islands' ? '3D Island Scale' : '2D Canvas Scale';
-      faceUvPreviewWrap.hidden = !(showFaceBoxes && rigMode === '2d-canvas');
       const settings = faceRig.getSettings();
       faceIntensitySlider.value = settings.intensity.toFixed(2);
       faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
@@ -844,6 +959,7 @@ form.addEventListener('submit', async (event) => {
       blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
       blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
       activeFaceRig = faceRig;
+      syncUvPreviewVisibility();
       const initialAnchors = faceRig.getAnchors();
       updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
       faceSection.hidden = false;
@@ -1009,10 +1125,90 @@ showBoxesBtn.addEventListener('click', () => {
   showFaceBoxes = !showFaceBoxes;
   showBoxesBtn.classList.toggle('active', showFaceBoxes);
   showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
-  faceUvPreviewWrap.hidden = !(
-    showFaceBoxes && activeFaceRig?.getMode() === '2d-canvas'
-  );
+  syncUvPreviewVisibility();
   activeFaceRig?.setShowBoxes(showFaceBoxes);
+});
+
+function previewEventToCanvasCoords(event: PointerEvent): { x: number; y: number } {
+  const rect = faceUvPreviewCanvas.getBoundingClientRect();
+  return {
+    x: ((event.clientX - rect.left) / Math.max(rect.width, 1)) * faceUvPreviewCanvas.width,
+    y: ((event.clientY - rect.top) / Math.max(rect.height, 1)) * faceUvPreviewCanvas.height,
+  };
+}
+
+faceUvPreviewCanvas.addEventListener('pointerdown', (event) => {
+  if (
+    event.button !== 0 ||
+    activePinStep === 0 ||
+    activeFaceRig?.getMode() !== '2d-canvas'
+  ) {
+    return;
+  }
+  event.preventDefault();
+  isDraggingUvPreview = true;
+  uvPreviewDragStart = previewEventToCanvasCoords(event);
+  try {
+    faceUvPreviewCanvas.setPointerCapture(event.pointerId);
+  } catch {
+    // Ignore if capture unsupported
+  }
+});
+
+faceUvPreviewCanvas.addEventListener('pointermove', (event) => {
+  if (
+    !isDraggingUvPreview ||
+    activePinStep === 0 ||
+    activeFaceRig?.getMode() !== '2d-canvas'
+  ) {
+    return;
+  }
+  const cur = previewEventToCanvasCoords(event);
+  const meta = PIN_STEP_META[activePinStep];
+  activeFaceRig.renderPreviewSnapshot(collectedPins, {
+    x0: uvPreviewDragStart.x,
+    y0: uvPreviewDragStart.y,
+    x1: cur.x,
+    y1: cur.y,
+    color: meta.color,
+  });
+});
+
+faceUvPreviewCanvas.addEventListener('pointerup', (event) => {
+  if (event.button !== 0 || !isDraggingUvPreview) return;
+  isDraggingUvPreview = false;
+  try {
+    if (faceUvPreviewCanvas.hasPointerCapture(event.pointerId)) {
+      faceUvPreviewCanvas.releasePointerCapture(event.pointerId);
+    }
+  } catch {
+    // Ignore release errors
+  }
+  if (activePinStep === 0 || activeFaceRig?.getMode() !== '2d-canvas') return;
+
+  const cur = previewEventToCanvasCoords(event);
+  const isBox =
+    Math.hypot(cur.x - uvPreviewDragStart.x, cur.y - uvPreviewDragStart.y) >= 4;
+  const pin = activeFaceRig.previewDragToPin(
+    uvPreviewDragStart.x,
+    uvPreviewDragStart.y,
+    cur.x,
+    cur.y,
+    isBox
+  );
+  if (!pin) {
+    setStatus('Face texture is still loading. Try again in a moment.', 'error');
+    return;
+  }
+  commit2DPinStep(pin);
+});
+
+faceUvPreviewCanvas.addEventListener('pointercancel', () => {
+  if (!isDraggingUvPreview) return;
+  isDraggingUvPreview = false;
+  if (activeFaceRig?.getMode() === '2d-canvas' && activePinStep > 0) {
+    activeFaceRig.renderPreviewSnapshot(collectedPins);
+  }
 });
 
 faceIntensitySlider.addEventListener('input', () => {
@@ -1115,6 +1311,10 @@ hidePanelBtn.addEventListener('click', () => setPanelVisible(false));
 showPanelBtn.addEventListener('click', () => setPanelVisible(true));
 
 window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape' && activePinStep > 0) {
+    cancelPinFace();
+    return;
+  }
   const target = event.target as HTMLElement | null;
   if (
     target &&
