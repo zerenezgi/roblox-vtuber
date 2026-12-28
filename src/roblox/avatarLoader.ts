@@ -8,27 +8,39 @@ const HASH_RESOURCE_PATH = '/api/roblox/hash/';
 
 /**
  * Cleans up Roblox MTL quirks before Three.js MTLLoader parses it:
+ * - Records `map_Kd` refs per material and strips them so textures can be preloaded
+ *   tolerantly (skipping any 403/404 texture without aborting the avatar load).
  * - Removes `map_d` entries (Roblox uses RGBA diffuse PNGs; Three.js treats `map_d`
  *   as grayscale luminance alpha, which breaks opaque avatars).
  * - Removes redundant `map_Ka` entries so ambient maps do not tint or darken textures.
  */
-function preprocessRobloxMtl(mtlText: string): string {
+function preprocessRobloxMtl(mtlText: string): {
+  cleanedMtl: string;
+  materialTextures: Map<string, string>;
+} {
   const lines = mtlText.split(/\r?\n/);
   const output: string[] = [];
+  const materialTextures = new Map<string, string>();
+  let currentMaterial: string | null = null;
   let currentMapKd: string | null = null;
 
   for (const line of lines) {
     const trimmed = line.trim();
 
     if (trimmed.startsWith('newmtl ')) {
+      currentMaterial = trimmed.slice('newmtl '.length).trim();
       currentMapKd = null;
       output.push(line);
       continue;
     }
 
     if (trimmed.startsWith('map_Kd ')) {
-      currentMapKd = trimmed.slice('map_Kd '.length).trim();
-      output.push(line);
+      const mapKd = trimmed.slice('map_Kd '.length).trim();
+      currentMapKd = mapKd;
+      if (currentMaterial && mapKd) {
+        materialTextures.set(currentMaterial, mapKd);
+      }
+      output.push(`# preloaded map_Kd ${mapKd}`);
       continue;
     }
 
@@ -56,7 +68,58 @@ function preprocessRobloxMtl(mtlText: string): string {
     output.push(line);
   }
 
-  return output.join('\n');
+  return { cleanedMtl: output.join('\n'), materialTextures };
+}
+
+function loadImageFromBlob(blob: Blob): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(blob);
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      URL.revokeObjectURL(url);
+      resolve(img);
+    };
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error('Image decode failed'));
+    };
+    img.src = url;
+  });
+}
+
+async function preloadAvatarTextures(
+  materialTextures: Map<string, string>
+): Promise<Map<string, THREE.Texture>> {
+  const uniqueRefs = Array.from(new Set(materialTextures.values()));
+  const loaded = new Map<string, THREE.Texture>();
+
+  await Promise.all(
+    uniqueRefs.map(async (ref) => {
+      try {
+        const res = await fetch(
+          `${HASH_RESOURCE_PATH}${encodeURIComponent(ref)}?step=texture`
+        );
+        if (!res.ok) {
+          console.warn(
+            `[avatar-loader] Skipping unavailable texture (${res.status}): ${ref}`
+          );
+          return;
+        }
+        const blob = await res.blob();
+        const img = await loadImageFromBlob(blob);
+        const tex = new THREE.Texture(img);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        tex.flipY = true;
+        tex.needsUpdate = true;
+        loaded.set(ref, tex);
+      } catch (err) {
+        console.warn(`[avatar-loader] Skipping failed texture: ${ref}`, err);
+      }
+    })
+  );
+
+  return loaded;
 }
 
 function configureAvatarMaterial(mat: THREE.Material): void {
@@ -90,7 +153,7 @@ function configureAvatarMaterial(mat: THREE.Material): void {
 export async function loadAvatarFromPayload(
   payload: AvatarFetchPayload
 ): Promise<LoadedAvatarResult> {
-  const cleanedMtl = preprocessRobloxMtl(payload.mtlText);
+  const { cleanedMtl, materialTextures } = preprocessRobloxMtl(payload.mtlText);
 
   const mtlLoader = new MTLLoader();
   mtlLoader.setCrossOrigin('anonymous');
@@ -98,6 +161,20 @@ export async function loadAvatarFromPayload(
 
   const materials = mtlLoader.parse(cleanedMtl, HASH_RESOURCE_PATH);
   materials.preload();
+
+  const textureMap = await preloadAvatarTextures(materialTextures);
+  for (const [matName, texRef] of materialTextures.entries()) {
+    const tex = textureMap.get(texRef);
+    const mat = materials.materials[matName];
+    if (!tex || !mat) continue;
+    if (
+      mat instanceof THREE.MeshPhongMaterial ||
+      mat instanceof THREE.MeshStandardMaterial
+    ) {
+      mat.map = tex;
+      mat.needsUpdate = true;
+    }
+  }
 
   const objLoader = new OBJLoader();
   objLoader.setMaterials(materials);

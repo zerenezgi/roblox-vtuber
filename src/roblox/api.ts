@@ -14,15 +14,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
 }
 
+function sanitizeErrorMessage(message: string, status: number): string {
+  const trimmed = message.trim();
+  if (/^<\?xml/i.test(trimmed) || /<Error[\s>]/i.test(trimmed)) {
+    return `Roblox CDN blocked or expired this avatar's 3D files (${status}).`;
+  }
+  return trimmed;
+}
+
 async function readErrorMessage(response: Response, fallback: string): Promise<string> {
   try {
     const data = (await response.json()) as {
       error?: string;
       errors?: Array<{ message?: string }>;
     };
-    if (data.error) return data.error;
+    if (data.error) return sanitizeErrorMessage(data.error, response.status);
     const robloxMessage = data.errors?.[0]?.message;
-    if (robloxMessage) return `${fallback} (${response.status}): ${robloxMessage}`;
+    if (robloxMessage) {
+      return sanitizeErrorMessage(
+        `${fallback} (${response.status}): ${robloxMessage}`,
+        response.status
+      );
+    }
   } catch {
     // Ignore JSON parse errors and fall back to status text
   }
@@ -47,6 +60,8 @@ async function pollAvatar3D(
   userId: number,
   onStatus?: (msg: string) => void
 ): Promise<Avatar3DResponse> {
+  let tempUnavailableRetries = 0;
+
   for (let attempt = 1; attempt <= MAX_POLL_ATTEMPTS; attempt++) {
     const res = await fetch(`${PROXY_BASE}/avatar-3d?userId=${userId}`);
     if (!res.ok) {
@@ -60,6 +75,13 @@ async function pollAvatar3D(
 
     if (data.state === 'Pending') {
       onStatus?.(`Roblox is generating 3D render (${attempt}/${MAX_POLL_ATTEMPTS})...`);
+      await sleep(POLL_DELAY_MS);
+      continue;
+    }
+
+    if (data.state === 'TemporarilyUnavailable' && tempUnavailableRetries < 3) {
+      tempUnavailableRetries++;
+      onStatus?.(`Roblox 3D render temporarily unavailable, retrying (${tempUnavailableRetries}/3)...`);
       await sleep(POLL_DELAY_MS);
       continue;
     }
@@ -105,6 +127,9 @@ export async function fetchRobloxAvatar3D(
   ]);
 
   if (!manifestRes.ok) {
+    console.warn(
+      `[roblox-api] [manifest] failed for @${user.name} (${manifestRes.status}): ${thumbnail.imageUrl}`
+    );
     throw new Error(await readErrorMessage(manifestRes, 'Failed to load 3D manifest'));
   }
 
@@ -112,14 +137,20 @@ export async function fetchRobloxAvatar3D(
 
   onStatus?.('Downloading OBJ and MTL files...');
   const [objRes, mtlRes] = await Promise.all([
-    fetch(`${PROXY_BASE}/hash/${encodeURIComponent(manifest.obj)}`),
-    fetch(`${PROXY_BASE}/hash/${encodeURIComponent(manifest.mtl)}`),
+    fetch(`${PROXY_BASE}/hash/${encodeURIComponent(manifest.obj)}?step=obj`),
+    fetch(`${PROXY_BASE}/hash/${encodeURIComponent(manifest.mtl)}?step=mtl`),
   ]);
 
   if (!objRes.ok) {
+    console.warn(
+      `[roblox-api] [obj] failed for @${user.name} (${objRes.status}): ${manifest.obj}`
+    );
     throw new Error(await readErrorMessage(objRes, 'Failed to download avatar OBJ'));
   }
   if (!mtlRes.ok) {
+    console.warn(
+      `[roblox-api] [mtl] failed for @${user.name} (${mtlRes.status}): ${manifest.mtl}`
+    );
     throw new Error(await readErrorMessage(mtlRes, 'Failed to download avatar MTL'));
   }
 

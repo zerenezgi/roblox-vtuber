@@ -19,8 +19,10 @@ interface HttpRes {
 }
 
 const HASH_PATTERN = /^[a-zA-Z0-9_-]+$/;
+const SAFE_PATH_PATTERN = /^[a-zA-Z0-9_./-]+$/;
 const NUMERIC_PATTERN = /^\d+$/;
-const RBXCDN_HOST_PATTERN = /^t[0-7]\.rbxcdn\.com$/i;
+const RBXCDN_HOST_PATTERN = /^(?:t[0-7]|c[0-7]|tr)\.rbxcdn\.com$/i;
+const VALID_STEPS = new Set(['obj', 'mtl', 'texture', 'manifest', 'asset']);
 
 const CLEAN_HEADERS: Record<string, string> = {
   'User-Agent':
@@ -28,12 +30,102 @@ const CLEAN_HEADERS: Record<string, string> = {
   Accept: 'application/json',
 };
 
-function resolveRbxCdnUrl(hash: string): string {
+function computeShard(hash: string): number {
   let i = 31;
   for (let t = 0; t < hash.length; t++) {
     i ^= hash.charCodeAt(t);
   }
-  return `https://t${i % 8}.rbxcdn.com/${hash}`;
+  return i % 8;
+}
+
+function isAllowedRbxCdnHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  return RBXCDN_HOST_PATTERN.test(lower) || lower.endsWith('.rbxcdn.com');
+}
+
+function buildCdnCandidateUrls(
+  rawRef: string
+): { ok: true; urls: string[] } | { ok: false; error: string } {
+  const ref = rawRef.trim();
+  if (!ref) {
+    return { ok: false, error: 'Asset reference is empty.' };
+  }
+
+  if (/^https?:\/\//i.test(ref)) {
+    let parsed: URL;
+    try {
+      parsed = new URL(ref);
+    } catch {
+      return { ok: false, error: 'Invalid asset URL.' };
+    }
+    if (parsed.protocol === 'http:') {
+      parsed.protocol = 'https:';
+    }
+    if (parsed.protocol !== 'https:' || !isAllowedRbxCdnHost(parsed.hostname)) {
+      return { ok: false, error: 'Asset URL host is not allowed.' };
+    }
+    return { ok: true, urls: [parsed.toString()] };
+  }
+
+  if (ref.includes('/')) {
+    if (ref.startsWith('/') || ref.includes('..') || !SAFE_PATH_PATTERN.test(ref)) {
+      return { ok: false, error: 'Invalid asset path.' };
+    }
+    const shard = computeShard(ref);
+    return {
+      ok: true,
+      urls: [
+        `https://tr.rbxcdn.com/${ref}`,
+        `https://t${shard}.rbxcdn.com/${ref}`,
+        `https://c${shard}.rbxcdn.com/${ref}`,
+      ],
+    };
+  }
+
+  if (!HASH_PATTERN.test(ref)) {
+    return { ok: false, error: 'Invalid asset hash.' };
+  }
+
+  const shard = computeShard(ref);
+  return {
+    ok: true,
+    urls: [
+      `https://t${shard}.rbxcdn.com/${ref}`,
+      `https://tr.rbxcdn.com/${ref}`,
+      `https://c${shard}.rbxcdn.com/${ref}`,
+    ],
+  };
+}
+
+function isXmlErrorBody(rawBody: string): boolean {
+  const trimmed = rawBody.trim();
+  return /^<\?xml/i.test(trimmed) || /<Error[\s>]/i.test(trimmed);
+}
+
+function extractXmlTag(rawBody: string, tag: string): string | null {
+  const match = rawBody.match(new RegExp(`<${tag}>([^<]+)</${tag}>`, 'i'));
+  return match?.[1]?.trim() || null;
+}
+
+function formatFriendlyCdnError(step: string, status: number, rawBody: string): string {
+  const isAccessDenied =
+    status === 403 ||
+    (isXmlErrorBody(rawBody) &&
+      (extractXmlTag(rawBody, 'Code') ?? '').toLowerCase() === 'accessdenied');
+
+  if (isAccessDenied) {
+    return step === 'manifest'
+      ? "Roblox CDN blocked or expired this avatar's 3D manifest (403)."
+      : "Roblox CDN blocked or expired this avatar's 3D files (403).";
+  }
+
+  if (status === 404) {
+    return step === 'manifest'
+      ? "Roblox CDN could not find this avatar's 3D manifest (404)."
+      : "Roblox CDN could not find this avatar's 3D files (404).";
+  }
+
+  return `Failed to fetch ${step} from Roblox CDN (${status}).`;
 }
 
 function sendJson(res: HttpRes, status: number, payload: unknown): void {
@@ -45,6 +137,15 @@ function sendJson(res: HttpRes, status: number, payload: unknown): void {
 function extractRobloxError(rawBody: string): string | null {
   const trimmed = rawBody.trim();
   if (!trimmed) return null;
+
+  if (isXmlErrorBody(trimmed)) {
+    const code = extractXmlTag(trimmed, 'Code');
+    const message = extractXmlTag(trimmed, 'Message');
+    if (code && message && code.toLowerCase() !== message.toLowerCase().replace(/\s+/g, '')) {
+      return `${code}: ${message}`;
+    }
+    return code ?? message ?? 'CDN error';
+  }
 
   try {
     const parsed = JSON.parse(trimmed) as {
@@ -60,12 +161,12 @@ function extractRobloxError(rawBody: string): string | null {
     // Non-JSON response body
   }
 
-  return trimmed.slice(0, 300);
+  return trimmed.slice(0, 200);
 }
 
 function logUpstreamError(route: string, status: number, rawBody: string): void {
-  const preview = rawBody.trim().slice(0, 500) || '(empty body)';
-  console.error(`[roblox-proxy] ${route} -> HTTP ${status}: ${preview}`);
+  const detail = extractRobloxError(rawBody) ?? '(empty body)';
+  console.error(`[roblox-proxy] ${route} -> HTTP ${status}: ${detail}`);
 }
 
 function readBody(req: HttpReq): Promise<string> {
@@ -251,11 +352,7 @@ async function handleProxyRequest(
         return;
       }
 
-      if (
-        targetUrl.protocol !== 'https:' ||
-        (!RBXCDN_HOST_PATTERN.test(targetUrl.hostname) &&
-          !targetUrl.hostname.toLowerCase().endsWith('.rbxcdn.com'))
-      ) {
+      if (targetUrl.protocol !== 'https:' || !isAllowedRbxCdnHost(targetUrl.hostname)) {
         sendJson(res, 403, { error: 'Manifest URL host is not allowed.' });
         return;
       }
@@ -265,12 +362,12 @@ async function handleProxyRequest(
       });
       const rawBody = await upstream.text();
       if (!upstream.ok) {
-        logUpstreamError('/api/roblox/manifest', upstream.status, rawBody);
-        const detail = extractRobloxError(rawBody);
+        console.error(
+          `[roblox-proxy] [manifest] ${targetUrl.toString()} -> HTTP ${upstream.status}`
+        );
         sendJson(res, upstream.status, {
-          error: detail
-            ? `Failed to fetch 3D manifest (${upstream.status}): ${detail}`
-            : `Failed to fetch 3D manifest (${upstream.status}).`,
+          error: formatFriendlyCdnError('manifest', upstream.status, rawBody),
+          step: 'manifest',
           upstreamStatus: upstream.status,
         });
         return;
@@ -283,39 +380,75 @@ async function handleProxyRequest(
       return;
     }
 
-    // GET /api/roblox/hash/:hash
+    // GET /api/roblox/hash/:hash?step=obj|mtl|texture
     if (pathname.startsWith('/api/roblox/hash/') && req.method === 'GET') {
-      const hash = decodeURIComponent(pathname.slice('/api/roblox/hash/'.length));
-      if (!hash || !HASH_PATTERN.test(hash)) {
-        sendJson(res, 400, { error: 'Invalid asset hash.' });
+      const rawRef = decodeURIComponent(pathname.slice('/api/roblox/hash/'.length));
+      const stepParam = (url.searchParams.get('step') ?? 'asset').toLowerCase();
+      const step = VALID_STEPS.has(stepParam) ? stepParam : 'asset';
+
+      const resolved = buildCdnCandidateUrls(rawRef);
+      if (!resolved.ok) {
+        sendJson(res, 400, { error: resolved.error, step, ref: rawRef });
         return;
       }
 
-      const cdnUrl = resolveRbxCdnUrl(hash);
-      const upstream = await fetch(cdnUrl, {
-        headers: { ...CLEAN_HEADERS, Accept: '*/*' },
-      });
-      if (!upstream.ok) {
+      const attempts: Array<{ url: string; status: number; err?: string }> = [];
+      let lastHttpStatus = 0;
+      let lastBody = '';
+
+      for (const cdnUrl of resolved.urls) {
+        let upstream: Response;
+        try {
+          upstream = await fetch(cdnUrl, {
+            headers: { ...CLEAN_HEADERS, Accept: '*/*' },
+          });
+        } catch (err) {
+          const cause = (err as { cause?: { code?: string } })?.cause;
+          const errCode = cause?.code ?? (err instanceof Error ? err.message : 'fetch_error');
+          attempts.push({ url: cdnUrl, status: 0, err: errCode });
+          continue;
+        }
+
+        if (upstream.ok) {
+          const bytes = new Uint8Array(await upstream.arrayBuffer());
+          res.statusCode = 200;
+          res.setHeader(
+            'Content-Type',
+            upstream.headers.get('content-type') ?? 'application/octet-stream'
+          );
+          res.setHeader('Cache-Control', 'public, max-age=3600');
+          res.end(bytes);
+          return;
+        }
+
         const rawBody = await upstream.text();
-        logUpstreamError('/api/roblox/hash', upstream.status, rawBody);
-        const detail = extractRobloxError(rawBody);
-        sendJson(res, upstream.status, {
-          error: detail
-            ? `Failed to fetch CDN asset (${upstream.status}): ${detail}`
-            : `Failed to fetch CDN asset (${upstream.status}).`,
-          upstreamStatus: upstream.status,
-        });
-        return;
+        lastHttpStatus = upstream.status;
+        lastBody = rawBody;
+        attempts.push({ url: cdnUrl, status: upstream.status });
+
+        // Stop trying alternate CDN hosts on non-fallback errors (e.g. 500/429)
+        if (upstream.status !== 403 && upstream.status !== 404) {
+          break;
+        }
       }
 
-      const bytes = new Uint8Array(await upstream.arrayBuffer());
-      res.statusCode = 200;
-      res.setHeader(
-        'Content-Type',
-        upstream.headers.get('content-type') ?? 'application/octet-stream'
-      );
-      res.setHeader('Cache-Control', 'public, max-age=3600');
-      res.end(bytes);
+      const summary = attempts
+        .map((a) => `${a.url} (${a.status > 0 ? a.status : a.err ?? 'error'})`)
+        .join(' -> ');
+      console.error(`[roblox-proxy] [${step}] ${rawRef} failed: ${summary}`);
+
+      const responseStatus = lastHttpStatus || 502;
+      sendJson(res, responseStatus, {
+        error: formatFriendlyCdnError(step, responseStatus, lastBody),
+        step,
+        ref: rawRef,
+        tried: attempts.map((a) => ({
+          url: a.url,
+          status: a.status,
+          ...(a.err ? { err: a.err } : {}),
+        })),
+        ...(lastHttpStatus ? { upstreamStatus: lastHttpStatus } : {}),
+      });
       return;
     }
 
