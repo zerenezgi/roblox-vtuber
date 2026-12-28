@@ -585,6 +585,9 @@ function runControlMode(): void {
               value="0.72"
             />
           </div>
+          <p class="subtle-note">
+            Beard, hair, or hat not moving with head? Lower Pivot Height.
+          </p>
         </section>
       </div>
 
@@ -1561,14 +1564,48 @@ function runControlMode(): void {
 
   let headshotLoadSeq = 0;
 
-  async function loadAvatarHeadshot(userId: number, displayName: string): Promise<void> {
+  function showHeadshotImage(src: string, alt: string): void {
+    infoAvatarImg.alt = alt;
+    infoAvatarImg.src = src;
+    infoAvatarImg.hidden = false;
+    infoAvatarFallback.style.display = 'none';
+  }
+
+  async function loadAvatarHeadshot(
+    userId: number,
+    displayName: string,
+    fallbackSnapshotUrl: string | null
+  ): Promise<void> {
     const seq = ++headshotLoadSeq;
-    infoAvatarImg.hidden = true;
-    infoAvatarFallback.style.display = '';
-    infoAvatarImg.alt = `${displayName} avatar headshot`;
-    infoAvatarImg.referrerPolicy = 'no-referrer';
-    delete infoAvatarImg.dataset.fallbackTried;
-    delete infoAvatarImg.dataset.proxyFallback;
+    const altText = `${displayName} avatar headshot`;
+
+    // Show crisp 3D snapshot immediately so the portrait never appears empty
+    if (fallbackSnapshotUrl) {
+      showHeadshotImage(fallbackSnapshotUrl, altText);
+    } else {
+      infoAvatarImg.hidden = true;
+      infoAvatarFallback.style.display = '';
+    }
+
+    // Attempt to upgrade to official Roblox circular headshot in background
+    const tryRemoteImage = (url: string, timeoutMs = 2500): Promise<string | null> =>
+      new Promise((resolve) => {
+        const probe = new Image();
+        probe.referrerPolicy = 'no-referrer';
+        let settled = false;
+        const finish = (result: string | null) => {
+          if (settled) return;
+          settled = true;
+          window.clearTimeout(timer);
+          probe.onload = null;
+          probe.onerror = null;
+          resolve(result);
+        };
+        const timer = window.setTimeout(() => finish(null), timeoutMs);
+        probe.onload = () => finish(probe.naturalWidth > 0 ? url : null);
+        probe.onerror = () => finish(null);
+        probe.src = url;
+      });
 
     try {
       const res = await fetch(
@@ -1578,34 +1615,27 @@ function runControlMode(): void {
       if (res.ok) {
         const data = (await res.json()) as { imageUrl?: string };
         if (data.imageUrl) {
-          infoAvatarImg.dataset.proxyFallback = `/api/roblox/avatar-headshot?userId=${userId}`;
-          infoAvatarImg.src = data.imageUrl;
-          return;
+          const loadedDirect = await tryRemoteImage(data.imageUrl);
+          if (seq !== headshotLoadSeq) return;
+          if (loadedDirect) {
+            showHeadshotImage(loadedDirect, altText);
+            return;
+          }
         }
       }
     } catch {
-      // Fall through to direct proxy image attempt
+      // Ignore network/proxy errors and keep 3D snapshot
     }
 
     if (seq !== headshotLoadSeq) return;
-    infoAvatarImg.dataset.fallbackTried = '1';
-    infoAvatarImg.src = `/api/roblox/avatar-headshot?userId=${userId}`;
-  }
-
-  infoAvatarImg.addEventListener('load', () => {
-    infoAvatarImg.hidden = false;
-    infoAvatarFallback.style.display = 'none';
-  });
-  infoAvatarImg.addEventListener('error', () => {
-    const proxyFallback = infoAvatarImg.dataset.proxyFallback;
-    if (proxyFallback && !infoAvatarImg.dataset.fallbackTried) {
-      infoAvatarImg.dataset.fallbackTried = '1';
-      infoAvatarImg.src = proxyFallback;
-      return;
+    const loadedProxy = await tryRemoteImage(
+      `/api/roblox/avatar-headshot?userId=${userId}`
+    );
+    if (seq !== headshotLoadSeq) return;
+    if (loadedProxy) {
+      showHeadshotImage(loadedProxy, altText);
     }
-    infoAvatarImg.hidden = true;
-    infoAvatarFallback.style.display = '';
-  });
+  }
 
   // Apply persisted global app settings on startup
   if (bgImageUrl) {
@@ -1829,11 +1859,13 @@ function runControlMode(): void {
       syncRigUI();
       rigSection.hidden = false;
 
+      const headshotSnapshot = viewer.captureHeadshotDataUrl(160, headAnchor);
+
       infoDisplayName.textContent = result.user.displayName;
       infoUsername.textContent = `@${result.user.name}`;
       infoType.textContent = result.avatarType;
       avatarInfo.hidden = false;
-      void loadAvatarHeadshot(result.user.id, result.user.displayName);
+      void loadAvatarHeadshot(result.user.id, result.user.displayName, headshotSnapshot);
 
       usernameInput.value = result.user.name;
       pushRecentUsername(appSettings, result.user.name);

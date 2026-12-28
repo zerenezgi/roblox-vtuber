@@ -457,6 +457,92 @@ export class AvatarViewer {
     this.setCameraPreset('bust');
   }
 
+  /**
+   * Captures a square front-facing 3D portrait snapshot of the loaded avatar's
+   * head on a soft Roblox light-gray (#E3E5E8) background.
+   */
+  public captureHeadshotDataUrl(
+    size = 160,
+    headAnchor?: {
+      centerX: number;
+      centerY: number;
+      centerZ: number;
+      width: number;
+      height: number;
+      depth: number;
+    }
+  ): string | null {
+    if (!this.avatarRoot || this.disposed) return null;
+
+    this.avatarRoot.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(this.avatarRoot);
+    if (box.isEmpty()) return null;
+
+    const fullSize = box.getSize(new THREE.Vector3());
+    const fullCenter = box.getCenter(new THREE.Vector3());
+    const h = Math.max(fullSize.y, 1);
+
+    const targetX = headAnchor ? headAnchor.centerX : fullCenter.x;
+    const targetY = headAnchor
+      ? headAnchor.centerY - headAnchor.height * 0.05
+      : box.min.y + h * 0.8;
+    const targetZ = headAnchor ? headAnchor.centerZ : fullCenter.z;
+
+    const frameSpan = headAnchor
+      ? Math.max(headAnchor.height * 2.05, headAnchor.width * 2.05, h * 0.36)
+      : h * 0.42;
+
+    const fovDeg = 32;
+    const tanHalfFov = Math.tan(THREE.MathUtils.degToRad(fovDeg * 0.5));
+    const depthPad = headAnchor ? headAnchor.depth * 0.65 : fullSize.z * 0.45;
+    const distance = frameSpan / (2 * tanHalfFov) + depthPad;
+
+    const shotCam = new THREE.PerspectiveCamera(fovDeg, 1, 0.1, 100);
+    // Slight 7° angle mimics official Roblox avatar headshot portraits
+    shotCam.position.set(
+      targetX + distance * 0.12,
+      targetY + frameSpan * 0.04,
+      targetZ + distance
+    );
+    shotCam.lookAt(targetX, targetY, targetZ);
+    shotCam.updateProjectionMatrix();
+
+    const prevSize = new THREE.Vector2();
+    this.renderer.getSize(prevSize);
+    const prevPixelRatio = this.renderer.getPixelRatio();
+    const prevClearColor = new THREE.Color();
+    this.renderer.getClearColor(prevClearColor);
+    const prevClearAlpha = this.renderer.getClearAlpha();
+    const prevPaperGrid = this.paperGridHelper.visible;
+    const prevDarkGrid = this.darkGridHelper.visible;
+    const prevNeckGuide = this.neckGuideGroup.visible;
+
+    let dataUrl: string | null = null;
+    try {
+      this.paperGridHelper.visible = false;
+      this.darkGridHelper.visible = false;
+      this.neckGuideGroup.visible = false;
+
+      this.renderer.setPixelRatio(1);
+      this.renderer.setSize(size, size, false);
+      this.renderer.setClearColor(0xe3e5e8, 1);
+      this.renderer.render(this.scene, shotCam);
+      dataUrl = this.renderer.domElement.toDataURL('image/png');
+    } catch {
+      dataUrl = null;
+    } finally {
+      this.paperGridHelper.visible = prevPaperGrid;
+      this.darkGridHelper.visible = prevDarkGrid;
+      this.neckGuideGroup.visible = prevNeckGuide;
+      this.renderer.setPixelRatio(prevPixelRatio);
+      this.renderer.setSize(prevSize.x, prevSize.y, false);
+      this.renderer.setClearColor(prevClearColor, prevClearAlpha);
+      this.renderer.render(this.scene, this.camera);
+    }
+
+    return dataUrl;
+  }
+
   public setBackgroundImage(url: string | null): void {
     if (url) {
       this.bgImageEl.src = url;
