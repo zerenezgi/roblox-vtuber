@@ -250,8 +250,13 @@ function runControlMode(): void {
   app!.innerHTML = `
   <div id="viewport" class="viewport" data-bg="dark"></div>
 
-  <button id="show-ui-btn" class="floating-toggle" type="button" hidden aria-label="Show controls">
-    Show UI <span class="kbd">H</span>
+  <button id="show-ui-btn" class="floating-toggle" type="button" hidden aria-label="Show UI">
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2.2 12C4.2 7.8 7.8 5.5 12 5.5s7.8 2.3 9.8 6.5c-2 4.2-5.6 6.5-9.8 6.5S4.2 16.2 2.2 12Z" />
+      <circle cx="12" cy="12" r="3" />
+    </svg>
+    <span>Show UI</span>
+    <span class="kbd">H</span>
   </button>
 
   <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
@@ -269,13 +274,15 @@ function runControlMode(): void {
         <span class="tour-dot"></span>
       </div>
     </div>
-    <h2 id="tour-title" class="tour-title">Load Your Avatar</h2>
-    <p id="tour-desc" class="tour-desc"></p>
-    <div class="tour-actions">
-      <button id="tour-skip-btn" class="tour-skip-btn" type="button">Skip</button>
-      <div class="tour-nav">
-        <button id="tour-back-btn" class="btn btn-secondary tour-btn" type="button">Back</button>
-        <button id="tour-next-btn" class="btn btn-primary tour-btn" type="button">Next</button>
+    <div class="tour-body">
+      <h2 id="tour-title" class="tour-title">Load Your Avatar</h2>
+      <p id="tour-desc" class="tour-desc"></p>
+      <div class="tour-actions">
+        <button id="tour-skip-btn" class="tour-skip-btn" type="button">Skip</button>
+        <div class="tour-nav">
+          <button id="tour-back-btn" class="btn btn-secondary tour-btn" type="button">Back</button>
+          <button id="tour-next-btn" class="btn btn-primary tour-btn" type="button">Next</button>
+        </div>
       </div>
     </div>
   </div>
@@ -286,61 +293,54 @@ function runControlMode(): void {
     <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview" aria-label="Hide webcam preview">×</button>
   </div>
 
-  <div id="ui-shell" class="ui-shell">
-    <nav id="tab-rail" class="tab-rail" aria-label="Control tabs">
-      <button class="rail-btn active" type="button" data-tab="avatar" title="Avatar" aria-label="Avatar" aria-pressed="true">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <circle cx="12" cy="8.2" r="3.6" />
-          <path d="M5 19.5c.8-3.4 3.4-5.3 7-5.3s6.2 1.9 7 5.3" />
+  <aside id="ui-shell" class="folder-window" aria-label="Roblox VTuber Controls">
+    <nav id="tab-rail" class="folder-tabs" aria-label="Control tabs">
+      <button class="folder-tab-btn active" type="button" data-tab="avatar" title="Avatar" aria-label="Avatar" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8.2" r="3.6" fill="currentColor" />
+          <path d="M5.5 19.6c.7-3.4 3.2-5.4 6.5-5.4s5.8 2 6.5 5.4Z" fill="currentColor" />
         </svg>
       </button>
 
-      <button class="rail-btn" type="button" data-tab="tracking" title="Tracking" aria-label="Tracking" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="6.5" width="13.5" height="11" rx="2.4" />
-          <path d="M16.5 10.2 21 7.6v8.8l-4.5-2.6" />
+      <button class="folder-tab-btn" type="button" data-tab="tracking" title="Tracking" aria-label="Tracking" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.8" y="6.5" width="13.2" height="11" rx="2.4" />
+          <path d="M16 10.2 21.2 7.4v9.2L16 13.8" />
         </svg>
       </button>
 
-      <button class="rail-btn" type="button" data-tab="audio" title="Audio" aria-label="Audio" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="9" y="3.5" width="6" height="10.5" rx="3" />
-          <path d="M6 11.5a6 6 0 0 0 12 0" />
-          <path d="M12 17.5v3.2" />
-          <path d="M8.8 20.7h6.4" />
+      <button class="folder-tab-btn" type="button" data-tab="audio" title="Audio" aria-label="Audio" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="8.8" y="3.5" width="6.4" height="10.2" rx="3.2" />
+          <path d="M5.8 11.4a6.2 6.2 0 0 0 12.4 0" />
+          <path d="M12 17.6v3.1" />
+          <path d="M8.6 20.7h6.8" />
         </svg>
       </button>
 
-      <button class="rail-btn" type="button" data-tab="scene" title="Scene & OBS" aria-label="Scene & OBS" aria-pressed="false">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <rect x="3" y="4.5" width="18" height="12" rx="2.2" />
+      <button class="folder-tab-btn" type="button" data-tab="scene" title="Scene & OBS" aria-label="Scene & OBS" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4.5" width="18" height="12.2" rx="2.2" />
           <path d="M8.5 20h7" />
-          <path d="M12 16.5V20" />
-          <circle cx="8.5" cy="10.5" r="1.4" />
-          <path d="m11 13.5 2.5-2.7 3.2 2.7" />
+          <path d="M12 16.7V20" />
+          <circle cx="8.3" cy="9.8" r="1.4" fill="currentColor" stroke="none" />
+          <path d="m7.2 14 3.4-3.3 2.5 2.3 2.1-2 2.4 3" />
         </svg>
       </button>
 
-      <div class="rail-divider" aria-hidden="true"></div>
-
-      <button id="hide-ui-btn" class="rail-btn rail-btn-util" type="button" title="Hide UI (H)" aria-label="Hide UI">
-        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-          <path d="M3 3l18 18" />
-          <path d="M10.6 10.6a2.5 2.5 0 0 0 3.4 3.4" />
-          <path d="M9.4 5.3A10.2 10.2 0 0 1 12 5c5.2 0 9 4.5 9.8 7-.4 1.2-1.4 2.8-3 4.2" />
-          <path d="M6.3 6.8C4.1 8.3 2.7 10.4 2.2 12c.9 2.5 4.6 7 9.8 7 1.6 0 3.1-.4 4.4-1.1" />
+      <button id="hide-ui-btn" class="folder-tab-btn" type="button" title="Hide UI (H)" aria-label="Hide UI">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M2.2 12C4.2 7.8 7.8 5.5 12 5.5s7.8 2.3 9.8 6.5c-2 4.2-5.6 6.5-9.8 6.5S4.2 16.2 2.2 12Z" />
+          <circle cx="12" cy="12" r="3" />
         </svg>
       </button>
     </nav>
 
-    <aside id="tab-card" class="tab-card" aria-label="Settings">
+    <div id="tab-card" class="folder-body">
       <!-- TAB 1: AVATAR -->
       <div class="tab-pane" data-pane="avatar">
-        <div class="card-header">
-          <div class="card-title-group">
-            <h1 class="card-title">Avatar</h1>
-          </div>
-          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        <div class="pane-header">
+          <h1 class="pane-title">Avatar</h1>
         </div>
 
         <section class="section-block first">
@@ -489,12 +489,9 @@ function runControlMode(): void {
 
       <!-- TAB 2: TRACKING -->
       <div class="tab-pane" data-pane="tracking" hidden>
-        <div class="card-header">
-          <div class="card-title-group">
-            <h1 class="card-title">Tracking</h1>
-            <span id="tracking-status" class="summary-pill mono">Idle</span>
-          </div>
-          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        <div class="pane-header">
+          <h1 class="pane-title">Tracking</h1>
+          <span id="tracking-status" class="summary-pill mono">Idle</span>
         </div>
 
         <section class="section-block first">
@@ -540,12 +537,9 @@ function runControlMode(): void {
 
       <!-- TAB 3: AUDIO -->
       <div class="tab-pane" data-pane="audio" hidden>
-        <div class="card-header">
-          <div class="card-title-group">
-            <h1 class="card-title">Audio</h1>
-            <span id="audio-status" class="summary-pill live-pill mono">Off</span>
-          </div>
-          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        <div class="pane-header">
+          <h1 class="pane-title">Audio</h1>
+          <span id="audio-status" class="summary-pill live-pill mono">Off</span>
         </div>
 
         <section class="section-block first">
@@ -603,11 +597,8 @@ function runControlMode(): void {
 
       <!-- TAB 4: SCENE & OBS -->
       <div class="tab-pane" data-pane="scene" hidden>
-        <div class="card-header">
-          <div class="card-title-group">
-            <h1 class="card-title">Scene &amp; OBS</h1>
-          </div>
-          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        <div class="pane-header">
+          <h1 class="pane-title">Scene &amp; OBS</h1>
         </div>
 
         <section class="section-block first">
@@ -669,21 +660,17 @@ function runControlMode(): void {
           </p>
         </section>
       </div>
-    </aside>
-  </div>
+    </div>
+  </aside>
   `;
 
   const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
-  const uiShell = document.querySelector<HTMLDivElement>('#ui-shell')!;
-  const tabCard = document.querySelector<HTMLElement>('#tab-card')!;
+  const uiShell = document.querySelector<HTMLElement>('#ui-shell')!;
   const railButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-tab]')
   );
   const tabPanes = Array.from(
     document.querySelectorAll<HTMLDivElement>('[data-pane]')
-  );
-  const closeCardButtons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('[data-close-card]')
   );
   const hideUiBtn = document.querySelector<HTMLButtonElement>('#hide-ui-btn')!;
   const showUiBtn = document.querySelector<HTMLButtonElement>('#show-ui-btn')!;
@@ -791,7 +778,6 @@ function runControlMode(): void {
   const faceTracker = new FaceTracker();
   const micTracker = new MicTracker();
 
-  let activeTab: TabId | null = 'avatar';
   let uiHidden = false;
   let activeTourIndex: number | null = null;
 
@@ -838,18 +824,15 @@ function runControlMode(): void {
   let copyFeedbackTimer: number | null = null;
   let smoothingRatio = appSettings.smoothing;
 
-  function setActiveTab(tab: TabId | null): void {
-    activeTab = tab;
-    tabCard.hidden = tab === null;
-
+  function setActiveTab(tab: TabId): void {
     for (const btn of railButtons) {
-      const isSelected = tab !== null && btn.dataset.tab === tab;
+      const isSelected = btn.dataset.tab === tab;
       btn.classList.toggle('active', isSelected);
       btn.setAttribute('aria-pressed', String(isSelected));
     }
 
     for (const pane of tabPanes) {
-      pane.hidden = tab === null || pane.dataset.pane !== tab;
+      pane.hidden = pane.dataset.pane !== tab;
     }
   }
 
@@ -1649,17 +1632,13 @@ function runControlMode(): void {
     }
   }
 
-  // Tab rail navigation (clicking active tab collapses the card)
+  // Folder tab navigation
   for (const btn of railButtons) {
     btn.addEventListener('click', () => {
       const tab = btn.dataset.tab as TabId | undefined;
       if (!tab) return;
-      setActiveTab(activeTab === tab ? null : tab);
+      setActiveTab(tab);
     });
-  }
-
-  for (const btn of closeCardButtons) {
-    btn.addEventListener('click', () => setActiveTab(null));
   }
 
   hideUiBtn.addEventListener('click', () => setUiVisible(false));
