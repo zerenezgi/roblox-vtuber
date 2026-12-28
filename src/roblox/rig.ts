@@ -229,6 +229,27 @@ export class AvatarRig {
     this.rebuildSegmentation();
   }
 
+  public getOverrides(): Record<string, PartAssignment> {
+    const out: Record<string, PartAssignment> = {};
+    for (const [name, part] of this.overrides.entries()) {
+      out[name] = part;
+    }
+    return out;
+  }
+
+  public setOverrides(overrides: Record<string, PartAssignment>): void {
+    this.overrides.clear();
+    for (const [name, part] of Object.entries(overrides)) {
+      if ((part === 'head' || part === 'body') && this.partByName.has(name)) {
+        const entry = this.partByName.get(name)!;
+        if (part !== this.computeAutoPart(entry)) {
+          this.overrides.set(name, part);
+        }
+      }
+    }
+    this.rebuildSegmentation();
+  }
+
   public getParts(): RigPartInfo[] {
     return this.parts.map((entry) => {
       const autoPart = this.computeAutoPart(entry);

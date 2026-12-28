@@ -1143,7 +1143,8 @@ export class ProceduralFaceRig {
   public setPinnedIslands(
     leftIds: number[],
     rightIds: number[],
-    mouthIds: number[]
+    mouthIds: number[],
+    persist = true
   ): FaceAnchors {
     if (this.mode !== '3d-islands') {
       return this.getAnchors() ?? this.buildAnchorsFromIslands('default');
@@ -1177,9 +1178,62 @@ export class ProceduralFaceRig {
 
     this.rebuildIslandPivots();
     this.anchors = this.buildAnchorsFromIslands('saved');
-    this.persistState();
+    if (persist) {
+      this.persistState();
+    }
     this.onAnchorsChanged?.(this.getAnchors()!);
     return this.getAnchors()!;
+  }
+
+  public getAnimationState(): { blinkL: number; blinkR: number; mouthOpen: number } {
+    return {
+      blinkL: this.leftBlink,
+      blinkR: this.rightBlink,
+      mouthOpen: this.mouthOpen,
+    };
+  }
+
+  public exportSyncData(): {
+    mode: FaceRigMode;
+    pins?: {
+      leftEye: FacePinPoint;
+      rightEye: FacePinPoint;
+      mouth: FacePinPoint;
+    };
+    islands?: {
+      leftIds: number[];
+      rightIds: number[];
+      mouthIds: number[];
+    };
+  } {
+    if (this.mode === '3d-islands') {
+      return {
+        mode: '3d-islands',
+        islands: {
+          leftIds: [...this.islandAssignment.leftIds],
+          rightIds: [...this.islandAssignment.rightIds],
+          mouthIds: [...this.islandAssignment.mouthIds],
+        },
+      };
+    }
+
+    if (this.anchors && this.anchors.source === 'saved') {
+      const clonePin = (p: FacePinPoint): FacePinPoint => ({
+        point: { ...p.point },
+        uv: { ...p.uv },
+        ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
+      });
+      return {
+        mode: '2d-canvas',
+        pins: {
+          leftEye: clonePin(this.anchors.leftEye),
+          rightEye: clonePin(this.anchors.rightEye),
+          mouth: clonePin(this.anchors.mouth),
+        },
+      };
+    }
+
+    return { mode: '2d-canvas' };
   }
 
   public setPreviewCanvas(canvas: HTMLCanvasElement | null): void {
@@ -1312,7 +1366,8 @@ export class ProceduralFaceRig {
   public setPinnedAnchors(
     pLeft: FacePinPoint,
     pRight: FacePinPoint,
-    pMouth: FacePinPoint
+    pMouth: FacePinPoint,
+    persist = true
   ): FaceAnchors {
     const leftEye = pLeft.point.x <= pRight.point.x ? pLeft : pRight;
     const rightEye = pLeft.point.x <= pRight.point.x ? pRight : pLeft;
@@ -1337,7 +1392,9 @@ export class ProceduralFaceRig {
       this.pendingBoxBuild = true;
     }
 
-    this.persistState();
+    if (persist) {
+      this.persistState();
+    }
     this.onAnchorsChanged?.(this.getAnchors()!);
     return this.getAnchors()!;
   }
@@ -2249,47 +2306,103 @@ export class ProceduralFaceRig {
     this.canvasTexture.needsUpdate = true;
   }
 
+  private ensure2DReady(clampedDt: number): boolean {
+    if (this.mode !== '2d-canvas') return true;
+    if (!this.textureReady) {
+      this.initElapsed += clampedDt;
+      this.initTimer += clampedDt;
+      if (this.initTimer >= 0.15) {
+        this.initTimer = 0;
+        const ok = this.initCanvasTexture();
+        if (ok) {
+          this.pendingBoxBuild = true;
+        } else if (this.initElapsed >= 6.0) {
+          this.pendingAutoDetect = false;
+          this.pendingBoxBuild = false;
+        }
+      }
+      return false;
+    }
+
+    if ((this.pendingAutoDetect || this.pendingBoxBuild) && !this.pausedForPinning) {
+      if (this.pendingAutoDetect) {
+        const skin = this.sampleSkinMedianInFrontRect();
+        if (skin) {
+          this.anchors = this.detectAnchorsInFrontRect(
+            skin.skinR,
+            skin.skinG,
+            skin.skinB,
+            skin.skinLuma
+          );
+          this.onAnchorsChanged?.(this.getAnchors()!);
+        }
+        this.pendingAutoDetect = false;
+      }
+      if (this.anchors) {
+        this.buildBoxesFromAnchors();
+      }
+      this.pendingBoxBuild = false;
+      this.lastRenderSig = '';
+    }
+    return true;
+  }
+
+  private applyScales(drawDebug: boolean): void {
+    const bL = THREE.MathUtils.clamp(this.leftBlink, 0, 1.0);
+    const bR = THREE.MathUtils.clamp(this.rightBlink, 0, 1.0);
+    const leftScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bL);
+    const rightScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bR);
+
+    const restScale = THREE.MathUtils.clamp(1.0 - this.restNarrow, 0.25, 1.0);
+    const maxTalkScale = THREE.MathUtils.clamp(1.0 + 0.22 * this.intensity, 1.05, 1.35);
+    const mouthScale = THREE.MathUtils.lerp(restScale, maxTalkScale, this.mouthOpen);
+
+    if (this.mode === '3d-islands') {
+      this.leftEyePivot.scale.set(1, leftScale, 1);
+      this.rightEyePivot.scale.set(1, rightScale, 1);
+      this.mouthPivot.scale.set(1, 1, 1);
+      this.mouthPivot.position.z = this.mouthBaseZ;
+      this.applyMouthSurfaceScale(mouthScale);
+    } else {
+      this.renderCanvas(leftScale, rightScale, mouthScale, drawDebug);
+    }
+  }
+
+  public applyRemoteState(
+    dt: number,
+    remote: { blinkL: number; blinkR: number; mouthOpen: number }
+  ): void {
+    const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
+    if (!this.ensure2DReady(clampedDt)) return;
+
+    if (!this.enabled) {
+      if (this.mode === '3d-islands') {
+        this.resetIslandPivotsNeutral();
+      } else {
+        this.renderCanvas(1, 1, 1, false);
+      }
+      return;
+    }
+
+    const alpha = 1 - Math.exp(-42 * clampedDt);
+    this.leftBlink +=
+      (THREE.MathUtils.clamp(remote.blinkL, 0, 1) - this.leftBlink) * alpha;
+    this.rightBlink +=
+      (THREE.MathUtils.clamp(remote.blinkR, 0, 1) - this.rightBlink) * alpha;
+    this.mouthOpen +=
+      (THREE.MathUtils.clamp(remote.mouthOpen, 0, 1) - this.mouthOpen) * alpha;
+
+    if (this.leftBlink < 0.004) this.leftBlink = 0;
+    if (this.rightBlink < 0.004) this.rightBlink = 0;
+    if (this.mouthOpen < 0.004) this.mouthOpen = 0;
+
+    this.applyScales(false);
+  }
+
   public update(dt: number, input: FaceRigInput, _renderer?: THREE.WebGLRenderer): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
-    if (this.mode === '2d-canvas') {
-      if (!this.textureReady) {
-        this.initElapsed += clampedDt;
-        this.initTimer += clampedDt;
-        if (this.initTimer >= 0.15) {
-          this.initTimer = 0;
-          const ok = this.initCanvasTexture();
-          if (ok) {
-            this.pendingBoxBuild = true;
-          } else if (this.initElapsed >= 6.0) {
-            this.pendingAutoDetect = false;
-            this.pendingBoxBuild = false;
-          }
-        }
-        return;
-      }
-
-      if ((this.pendingAutoDetect || this.pendingBoxBuild) && !this.pausedForPinning) {
-        if (this.pendingAutoDetect) {
-          const skin = this.sampleSkinMedianInFrontRect();
-          if (skin) {
-            this.anchors = this.detectAnchorsInFrontRect(
-              skin.skinR,
-              skin.skinG,
-              skin.skinB,
-              skin.skinLuma
-            );
-            this.onAnchorsChanged?.(this.getAnchors()!);
-          }
-          this.pendingAutoDetect = false;
-        }
-        if (this.anchors) {
-          this.buildBoxesFromAnchors();
-        }
-        this.pendingBoxBuild = false;
-        this.lastRenderSig = '';
-      }
-    }
+    if (!this.ensure2DReady(clampedDt)) return;
 
     if (!this.enabled || this.pausedForPinning) {
       if (this.mode === '3d-islands') {
@@ -2377,24 +2490,7 @@ export class ProceduralFaceRig {
       (targetMouth - this.mouthOpen) * (1 - Math.exp(-mouthRate * clampedDt));
     if (this.mouthOpen < 0.005) this.mouthOpen = 0;
 
-    const bL = THREE.MathUtils.clamp(this.leftBlink, 0, 1.0);
-    const bR = THREE.MathUtils.clamp(this.rightBlink, 0, 1.0);
-    const leftScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bL);
-    const rightScale = THREE.MathUtils.lerp(1.0, this.blinkMinScale, bR);
-
-    const restScale = THREE.MathUtils.clamp(1.0 - this.restNarrow, 0.25, 1.0);
-    const maxTalkScale = THREE.MathUtils.clamp(1.0 + 0.22 * this.intensity, 1.05, 1.35);
-    const mouthScale = THREE.MathUtils.lerp(restScale, maxTalkScale, this.mouthOpen);
-
-    if (this.mode === '3d-islands') {
-      this.leftEyePivot.scale.set(1, leftScale, 1);
-      this.rightEyePivot.scale.set(1, rightScale, 1);
-      this.mouthPivot.scale.set(1, 1, 1);
-      this.mouthPivot.position.z = this.mouthBaseZ;
-      this.applyMouthSurfaceScale(mouthScale);
-    } else {
-      this.renderCanvas(leftScale, rightScale, mouthScale, this.showBoxes);
-    }
+    this.applyScales(this.showBoxes);
   }
 
   public dispose(): void {

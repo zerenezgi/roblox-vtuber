@@ -3,6 +3,12 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
 export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'transparent';
 export type LightingPreset = 'bright' | 'soft';
+export type CameraPreset = 'bust' | 'closeup' | 'full';
+
+export interface CameraPose {
+  pos: [number, number, number];
+  target: [number, number, number];
+}
 
 export interface SurfacePickHit {
   point: THREE.Vector3;
@@ -153,7 +159,15 @@ export class AvatarViewer {
   private lightingPreset: LightingPreset = 'bright';
   private brightness = 1.0;
   private backgroundMode: BackgroundMode = 'dark';
-  private neckGuideEnabled = true;
+  private neckGuideEnabled = false;
+  private interactive = true;
+  private suppressCameraCallback = false;
+  private onCameraChange: ((pose: CameraPose, fromUser: boolean) => void) | null = null;
+  private cameraPresets: Record<CameraPreset, CameraPose> = {
+    bust: { pos: [0, 3.9, 5.2], target: [0, 3.8, 0] },
+    closeup: { pos: [0, 4.4, 3.6], target: [0, 4.35, 0] },
+    full: { pos: [0, 3.0, 9.2], target: [0, 2.7, 0] },
+  };
 
   private pickMode = false;
   private onMeshPick: ((meshName: string) => void) | null = null;
@@ -166,8 +180,8 @@ export class AvatarViewer {
   private avatarRoot: THREE.Group | null = null;
   private onFrameCallback: ((dt: number) => void) | null = null;
   private lastFrameTimeMs = performance.now();
-  private defaultCameraPos = new THREE.Vector3(0, 3.6, 8.5);
-  private defaultTarget = new THREE.Vector3(0, 2.7, 0);
+  private defaultCameraPos = new THREE.Vector3(0, 3.9, 5.2);
+  private defaultTarget = new THREE.Vector3(0, 3.8, 0);
   private animationFrameId = 0;
   private disposed = false;
 
@@ -207,6 +221,7 @@ export class AvatarViewer {
     this.controls.maxDistance = 30;
     this.controls.target.copy(this.defaultTarget);
     this.controls.update();
+    this.controls.addEventListener('change', this.handleControlsChange);
 
     this.ambientLight = new THREE.AmbientLight(0xffffff, 1);
     this.scene.add(this.ambientLight);
@@ -289,6 +304,44 @@ export class AvatarViewer {
     this.syncNeckGuideVisibility();
   }
 
+  private handleControlsChange = (): void => {
+    if (this.suppressCameraCallback || !this.onCameraChange) return;
+    this.onCameraChange(this.getCameraPose(), true);
+  };
+
+  public setOnCameraChange(
+    cb: ((pose: CameraPose, fromUser: boolean) => void) | null
+  ): void {
+    this.onCameraChange = cb;
+  }
+
+  public setInteractive(enabled: boolean): void {
+    this.interactive = enabled;
+    this.controls.enabled = enabled && !this.regionPickTarget;
+  }
+
+  public getCameraPose(): CameraPose {
+    return {
+      pos: [this.camera.position.x, this.camera.position.y, this.camera.position.z],
+      target: [this.controls.target.x, this.controls.target.y, this.controls.target.z],
+    };
+  }
+
+  public setCameraPose(pose: CameraPose): void {
+    this.suppressCameraCallback = true;
+    this.camera.position.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    this.controls.target.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.controls.update();
+    this.suppressCameraCallback = false;
+  }
+
+  public setCameraPreset(preset: CameraPreset): void {
+    const pose = this.cameraPresets[preset];
+    this.defaultCameraPos.set(pose.pos[0], pose.pos[1], pose.pos[2]);
+    this.defaultTarget.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.setCameraPose(pose);
+  }
+
   public setPickMode(enabled: boolean, onPick?: (meshName: string) => void): void {
     this.pickMode = enabled;
     this.onMeshPick = enabled && onPick ? onPick : null;
@@ -297,7 +350,7 @@ export class AvatarViewer {
       this.onRegionPick = null;
       this.isDraggingRegion = false;
       this.marqueeEl.hidden = true;
-      this.controls.enabled = true;
+      this.controls.enabled = this.interactive;
     }
     this.renderer.domElement.style.cursor =
       enabled || this.regionPickTarget ? 'crosshair' : '';
@@ -332,7 +385,7 @@ export class AvatarViewer {
       this.controls.enabled = false;
       this.setRegionPickColor(color);
     } else {
-      this.controls.enabled = true;
+      this.controls.enabled = this.interactive;
     }
     this.renderer.domElement.style.cursor =
       target || this.pickMode ? 'crosshair' : '';
@@ -342,7 +395,10 @@ export class AvatarViewer {
     this.onFrameCallback = cb;
   }
 
-  public setAvatar(root: THREE.Group): void {
+  public setAvatar(
+    root: THREE.Group,
+    initialCamera: CameraPose | CameraPreset = 'bust'
+  ): void {
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);
@@ -353,7 +409,11 @@ export class AvatarViewer {
     this.scene.add(root);
 
     this.computeFraming(root);
-    this.resetCamera();
+    if (typeof initialCamera === 'string') {
+      this.setCameraPreset(initialCamera);
+    } else {
+      this.setCameraPose(initialCamera);
+    }
     this.syncNeckGuideVisibility();
   }
 
@@ -363,23 +423,38 @@ export class AvatarViewer {
     const size = box.getSize(new THREE.Vector3());
     const center = box.getCenter(new THREE.Vector3());
 
-    const maxDim = Math.max(size.x, size.y, size.z, 1);
+    const h = Math.max(size.y, 1);
     const fovRad = THREE.MathUtils.degToRad(this.camera.fov);
-    const distance = (maxDim / (2 * Math.tan(fovRad / 2))) * 1.45;
+    const tanHalfFov = Math.tan(fovRad / 2);
+    const depthPad = size.z * 0.45;
 
-    // Slight upward target for nicer portrait-friendly VTuber framing
-    this.defaultTarget.set(center.x, center.y + size.y * 0.06, center.z);
-    this.defaultCameraPos.set(
-      center.x,
-      this.defaultTarget.y + size.y * 0.05,
-      center.z + distance
-    );
+    const makePreset = (
+      visibleHeightRatio: number,
+      targetYRatio: number,
+      posYOffsetRatio: number
+    ): CameraPose => {
+      const visibleH = h * visibleHeightRatio;
+      const targetY = box.min.y + h * targetYRatio;
+      const distance = visibleH / (2 * tanHalfFov) + depthPad;
+      return {
+        pos: [center.x, targetY + h * posYOffsetRatio, center.z + distance],
+        target: [center.x, targetY, center.z],
+      };
+    };
+
+    this.cameraPresets = {
+      bust: makePreset(0.68, 0.72, 0.02),
+      closeup: makePreset(0.46, 0.82, 0.01),
+      full: makePreset(1.28, 0.5, 0.04),
+    };
+
+    const bust = this.cameraPresets.bust;
+    this.defaultTarget.set(bust.target[0], bust.target[1], bust.target[2]);
+    this.defaultCameraPos.set(bust.pos[0], bust.pos[1], bust.pos[2]);
   }
 
   public resetCamera(): void {
-    this.camera.position.copy(this.defaultCameraPos);
-    this.controls.target.copy(this.defaultTarget);
-    this.controls.update();
+    this.setCameraPreset('bust');
   }
 
   public setBackground(mode: BackgroundMode): void {
@@ -581,6 +656,7 @@ export class AvatarViewer {
       disposeObject3D(this.avatarRoot);
       this.avatarRoot = null;
     }
+    this.controls.removeEventListener('change', this.handleControlsChange);
     this.controls.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();

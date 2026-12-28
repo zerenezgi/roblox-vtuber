@@ -1,0 +1,204 @@
+import type { PartAssignment } from '../roblox/types';
+import type {
+  BackgroundMode,
+  CameraPose,
+  CameraPreset,
+  LightingPreset,
+} from '../scene/viewer';
+
+export interface AppSettings {
+  lastUsername: string;
+  recentUsernames: string[];
+  lightingPreset: LightingPreset;
+  brightness: number;
+  backgroundMode: BackgroundMode;
+  smoothing: number;
+  mirror: boolean;
+  previewEnabled: boolean;
+  micThreshold: number;
+  micBounce: number;
+}
+
+export interface AvatarProfile {
+  neckRatio: number;
+  partOverrides: Record<string, PartAssignment>;
+  faceRigEnabled: boolean;
+  cameraPreset: CameraPreset | null;
+  cameraPose?: CameraPose;
+}
+
+const APP_SETTINGS_KEY = 'roblox-vtuber:app-settings:v1';
+const AVATAR_PROFILE_PREFIX = 'roblox-vtuber:avatar-profile:v1:';
+const MAX_RECENT = 5;
+
+const DEFAULT_APP_SETTINGS: AppSettings = {
+  lastUsername: '',
+  recentUsernames: [],
+  lightingPreset: 'bright',
+  brightness: 1.0,
+  backgroundMode: 'dark',
+  smoothing: 0.4,
+  mirror: true,
+  previewEnabled: true,
+  micThreshold: 0.04,
+  micBounce: 1.0,
+};
+
+const VALID_LIGHTING = new Set<LightingPreset>(['bright', 'soft']);
+const VALID_BG = new Set<BackgroundMode>(['dark', 'green', 'magenta', 'transparent']);
+const VALID_CAM_PRESET = new Set<CameraPreset>(['bust', 'closeup', 'full']);
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function isValidVec3Tuple(val: unknown): val is [number, number, number] {
+  return (
+    Array.isArray(val) &&
+    val.length === 3 &&
+    val.every((n) => typeof n === 'number' && Number.isFinite(n))
+  );
+}
+
+function isValidCameraPose(val: unknown): val is CameraPose {
+  if (!val || typeof val !== 'object') return false;
+  const obj = val as { pos?: unknown; target?: unknown };
+  return isValidVec3Tuple(obj.pos) && isValidVec3Tuple(obj.target);
+}
+
+export function loadAppSettings(): AppSettings {
+  try {
+    const raw = window.localStorage.getItem(APP_SETTINGS_KEY);
+    if (!raw) return { ...DEFAULT_APP_SETTINGS };
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+
+    const recent: string[] = [];
+    if (Array.isArray(parsed.recentUsernames)) {
+      const seen = new Set<string>();
+      for (const item of parsed.recentUsernames) {
+        if (typeof item !== 'string') continue;
+        const clean = item.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        recent.push(clean);
+        if (recent.length >= MAX_RECENT) break;
+      }
+    }
+
+    return {
+      lastUsername:
+        typeof parsed.lastUsername === 'string' ? parsed.lastUsername.trim() : '',
+      recentUsernames: recent,
+      lightingPreset:
+        parsed.lightingPreset && VALID_LIGHTING.has(parsed.lightingPreset)
+          ? parsed.lightingPreset
+          : DEFAULT_APP_SETTINGS.lightingPreset,
+      brightness:
+        typeof parsed.brightness === 'number' && Number.isFinite(parsed.brightness)
+          ? clamp(parsed.brightness, 0.5, 2.0)
+          : DEFAULT_APP_SETTINGS.brightness,
+      backgroundMode:
+        parsed.backgroundMode && VALID_BG.has(parsed.backgroundMode)
+          ? parsed.backgroundMode
+          : DEFAULT_APP_SETTINGS.backgroundMode,
+      smoothing:
+        typeof parsed.smoothing === 'number' && Number.isFinite(parsed.smoothing)
+          ? clamp(parsed.smoothing, 0, 0.85)
+          : DEFAULT_APP_SETTINGS.smoothing,
+      mirror:
+        typeof parsed.mirror === 'boolean'
+          ? parsed.mirror
+          : DEFAULT_APP_SETTINGS.mirror,
+      previewEnabled:
+        typeof parsed.previewEnabled === 'boolean'
+          ? parsed.previewEnabled
+          : DEFAULT_APP_SETTINGS.previewEnabled,
+      micThreshold:
+        typeof parsed.micThreshold === 'number' && Number.isFinite(parsed.micThreshold)
+          ? clamp(parsed.micThreshold, 0.01, 0.25)
+          : DEFAULT_APP_SETTINGS.micThreshold,
+      micBounce:
+        typeof parsed.micBounce === 'number' && Number.isFinite(parsed.micBounce)
+          ? clamp(parsed.micBounce, 0, 2.0)
+          : DEFAULT_APP_SETTINGS.micBounce,
+    };
+  } catch {
+    return { ...DEFAULT_APP_SETTINGS };
+  }
+}
+
+export function saveAppSettings(settings: AppSettings): void {
+  try {
+    window.localStorage.setItem(APP_SETTINGS_KEY, JSON.stringify(settings));
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}
+
+export function pushRecentUsername(settings: AppSettings, username: string): string[] {
+  const clean = username.trim();
+  if (!clean) return settings.recentUsernames;
+  const key = clean.toLowerCase();
+  const next = [
+    clean,
+    ...settings.recentUsernames.filter((u) => u.trim().toLowerCase() !== key),
+  ].slice(0, MAX_RECENT);
+  settings.recentUsernames = next;
+  settings.lastUsername = clean;
+  saveAppSettings(settings);
+  return next;
+}
+
+function profileKey(username: string): string {
+  return `${AVATAR_PROFILE_PREFIX}${username.trim().toLowerCase()}`;
+}
+
+export function loadAvatarProfile(username: string): AvatarProfile | null {
+  try {
+    const raw = window.localStorage.getItem(profileKey(username));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<AvatarProfile>;
+
+    const partOverrides: Record<string, PartAssignment> = {};
+    if (parsed.partOverrides && typeof parsed.partOverrides === 'object') {
+      for (const [k, v] of Object.entries(parsed.partOverrides)) {
+        if (v === 'head' || v === 'body') {
+          partOverrides[k] = v;
+        }
+      }
+    }
+
+    const cameraPreset =
+      parsed.cameraPreset === null
+        ? null
+        : parsed.cameraPreset && VALID_CAM_PRESET.has(parsed.cameraPreset)
+          ? parsed.cameraPreset
+          : 'bust';
+
+    return {
+      neckRatio:
+        typeof parsed.neckRatio === 'number' && Number.isFinite(parsed.neckRatio)
+          ? clamp(parsed.neckRatio, 0.5, 0.9)
+          : 0.72,
+      partOverrides,
+      faceRigEnabled:
+        typeof parsed.faceRigEnabled === 'boolean' ? parsed.faceRigEnabled : true,
+      cameraPreset,
+      cameraPose: isValidCameraPose(parsed.cameraPose) ? parsed.cameraPose : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveAvatarProfile(username: string, profile: AvatarProfile): void {
+  const clean = username.trim();
+  if (!clean) return;
+  try {
+    window.localStorage.setItem(profileKey(clean), JSON.stringify(profile));
+  } catch {
+    // Ignore storage quota or privacy mode errors
+  }
+}

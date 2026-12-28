@@ -10,8 +10,22 @@ import type { AvatarRig } from './roblox/rig';
 import {
   AvatarViewer,
   type BackgroundMode,
+  type CameraPreset,
   type LightingPreset,
 } from './scene/viewer';
+import {
+  loadAppSettings,
+  loadAvatarProfile,
+  pushRecentUsername,
+  saveAppSettings,
+  saveAvatarProfile,
+} from './state/storage';
+import {
+  ControlSyncClient,
+  OverlaySyncClient,
+  type SyncFramePacket,
+  type SyncStatePacket,
+} from './sync/syncClient';
 import { FaceTracker } from './tracking/faceTracker';
 import { MicTracker } from './tracking/micTracker';
 
@@ -20,7 +34,162 @@ if (!app) {
   throw new Error('Missing #app mount element.');
 }
 
-app.innerHTML = `
+const urlParams = new URLSearchParams(window.location.search);
+const isOverlayMode =
+  urlParams.get('overlay') === '1' ||
+  urlParams.get('overlay') === 'true' ||
+  window.location.pathname.replace(/\/+$/, '') === '/overlay';
+
+function runOverlayMode(): void {
+  document.body.classList.add('overlay-mode');
+  app!.innerHTML = `<div id="viewport" class="viewport" data-bg="transparent"></div>`;
+
+  const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
+  const viewer = new AvatarViewer(viewport);
+  viewer.setBackground('transparent');
+  viewer.setNeckGuideEnabled(false);
+  viewer.setInteractive(false);
+
+  let activeRig: AvatarRig | null = null;
+  let activeFaceRig: ProceduralFaceRig | null = null;
+  let loadedUsername = '';
+  let loadSeq = 0;
+  let pendingState: SyncStatePacket | null = null;
+  let latestFrame: SyncFramePacket | null = null;
+
+  const applyStateToLoadedAvatar = (state: SyncStatePacket): void => {
+    viewer.setLightingPreset(state.lightingPreset);
+    viewer.setBrightness(state.brightness);
+    viewer.setCameraPose(state.camera);
+
+    if (activeRig) {
+      if (Math.abs(activeRig.getNeckRatio() - state.neckRatio) > 0.001) {
+        activeRig.setNeckRatio(state.neckRatio);
+      }
+      activeRig.setOverrides(state.partOverrides);
+    }
+
+    if (activeFaceRig) {
+      activeFaceRig.setEnabled(state.faceRigEnabled);
+      activeFaceRig.setIntensity(state.faceRigSettings.intensity, false);
+      activeFaceRig.setRestNarrow(state.faceRigSettings.restNarrow, false);
+      activeFaceRig.setBlinkMinScale(state.faceRigSettings.blinkMinScale, false);
+
+      if (activeFaceRig.getMode() === '3d-islands' && state.faceIslands) {
+        activeFaceRig.setPinnedIslands(
+          state.faceIslands.leftIds,
+          state.faceIslands.rightIds,
+          state.faceIslands.mouthIds,
+          false
+        );
+      } else if (activeFaceRig.getMode() === '2d-canvas' && state.facePins) {
+        activeFaceRig.setPinnedAnchors(
+          state.facePins.leftEye,
+          state.facePins.rightEye,
+          state.facePins.mouth,
+          false
+        );
+      }
+    }
+  };
+
+  const loadOverlayAvatar = async (state: SyncStatePacket): Promise<void> => {
+    const seq = ++loadSeq;
+    try {
+      const payload = await fetchRobloxAvatar3D(state.username);
+      if (seq !== loadSeq) return;
+      const result = await loadAvatarFromPayload(payload);
+      if (seq !== loadSeq) return;
+
+      if (activeFaceRig) {
+        activeFaceRig.dispose();
+        activeFaceRig = null;
+      }
+
+      const latest = pendingState ?? state;
+      viewer.setAvatar(result.root, latest.camera);
+      activeRig = result.rig;
+      loadedUsername = result.user.name.toLowerCase();
+
+      const headAnchor = result.rig.getHeadSurfaceAnchor();
+      if (headAnchor.headMesh) {
+        activeFaceRig = new ProceduralFaceRig(headAnchor.headMesh, result.user.name);
+      }
+
+      applyStateToLoadedAvatar(latest);
+    } catch (err) {
+      console.warn('[obs-overlay] Failed to load avatar:', err);
+    }
+  };
+
+  const syncClient = new OverlaySyncClient({
+    onState: (state) => {
+      pendingState = state;
+      viewer.setLightingPreset(state.lightingPreset);
+      viewer.setBrightness(state.brightness);
+
+      const nextUser = state.username.trim().toLowerCase();
+      if (!nextUser) return;
+      if (nextUser !== loadedUsername) {
+        void loadOverlayAvatar(state);
+      } else {
+        applyStateToLoadedAvatar(state);
+      }
+    },
+    onFrame: (frame) => {
+      latestFrame = frame;
+    },
+  });
+
+  viewer.setFrameCallback((dt) => {
+    if (activeRig) {
+      if (latestFrame) {
+        activeRig.update(dt, {
+          targetYawDeg: latestFrame.yaw,
+          targetPitchDeg: latestFrame.pitch,
+          targetRollDeg: latestFrame.roll,
+          smoothing: latestFrame.smoothing,
+          speakingLevel: latestFrame.speaking,
+          idleEnabled: latestFrame.idleEnabled,
+        });
+      } else {
+        activeRig.update(dt, {
+          targetYawDeg: 0,
+          targetPitchDeg: 0,
+          targetRollDeg: 0,
+          smoothing: 0.4,
+          speakingLevel: 0,
+          idleEnabled: true,
+        });
+      }
+    }
+
+    if (activeFaceRig) {
+      if (latestFrame) {
+        activeFaceRig.applyRemoteState(dt, {
+          blinkL: latestFrame.blinkL,
+          blinkR: latestFrame.blinkR,
+          mouthOpen: latestFrame.mouthOpen,
+        });
+      } else {
+        activeFaceRig.applyRemoteState(dt, {
+          blinkL: 0,
+          blinkR: 0,
+          mouthOpen: 0,
+        });
+      }
+    }
+  });
+
+  window.addEventListener('beforeunload', () => {
+    syncClient.dispose();
+    activeFaceRig?.dispose();
+    viewer.dispose();
+  });
+}
+
+function runControlMode(): void {
+  app!.innerHTML = `
   <div id="viewport" class="viewport" data-bg="dark"></div>
 
   <button id="show-panel-btn" class="floating-toggle" type="button" hidden aria-label="Show control panel">
@@ -57,6 +226,7 @@ app.innerHTML = `
         />
         <button id="load-btn" class="btn btn-primary" type="submit">Load</button>
       </form>
+      <div id="recent-avatars" class="recent-chips" hidden></div>
       <p id="status-text" class="status" role="status" aria-live="polite">
         Enter a username to load a 3D avatar.
       </p>
@@ -234,7 +404,7 @@ app.innerHTML = `
     <section id="rig-section" class="section" hidden>
       <div class="section-head">
         <span class="label">Segmentation</span>
-        <button id="guide-toggle-btn" class="mini-btn active" type="button" aria-pressed="true">
+        <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
           Guide
         </button>
       </div>
@@ -340,264 +510,404 @@ app.innerHTML = `
       </div>
     </section>
 
-    <section class="section actions">
-      <button id="reset-camera-btn" class="btn btn-secondary" type="button">
-        Reset Camera
+    <section class="section">
+      <div class="section-head">
+        <span class="label">OBS Overlay</span>
+        <span id="obs-status-pill" class="summary-pill">Waiting for OBS</span>
+      </div>
+      <button id="copy-obs-url-btn" class="btn btn-secondary btn-compact" type="button">
+        Copy OBS URL
       </button>
+    </section>
+
+    <section class="section actions">
+      <div class="label">Camera</div>
+      <div class="segmented segmented-3" role="group" aria-label="Camera framing preset">
+        <button class="seg-btn active" type="button" data-camera-preset="bust">Bust</button>
+        <button class="seg-btn" type="button" data-camera-preset="closeup">Close-up</button>
+        <button class="seg-btn" type="button" data-camera-preset="full">Full</button>
+      </div>
       <p class="hint">Drag to orbit · Scroll to zoom · <span class="kbd">H</span> to hide UI</p>
     </section>
   </aside>
 `;
 
-const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
-const panel = document.querySelector<HTMLElement>('#control-panel')!;
-const showPanelBtn = document.querySelector<HTMLButtonElement>('#show-panel-btn')!;
-const hidePanelBtn = document.querySelector<HTMLButtonElement>('#hide-panel-btn')!;
-const form = document.querySelector<HTMLFormElement>('#avatar-form')!;
-const usernameInput = document.querySelector<HTMLInputElement>('#username-input')!;
-const loadBtn = document.querySelector<HTMLButtonElement>('#load-btn')!;
-const statusText = document.querySelector<HTMLParagraphElement>('#status-text')!;
-const avatarInfo = document.querySelector<HTMLElement>('#avatar-info')!;
-const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-name')!;
-const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
-const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
-const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
+  const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
+  const panel = document.querySelector<HTMLElement>('#control-panel')!;
+  const showPanelBtn = document.querySelector<HTMLButtonElement>('#show-panel-btn')!;
+  const hidePanelBtn = document.querySelector<HTMLButtonElement>('#hide-panel-btn')!;
+  const form = document.querySelector<HTMLFormElement>('#avatar-form')!;
+  const usernameInput = document.querySelector<HTMLInputElement>('#username-input')!;
+  const loadBtn = document.querySelector<HTMLButtonElement>('#load-btn')!;
+  const recentAvatars = document.querySelector<HTMLDivElement>('#recent-avatars')!;
+  const statusText = document.querySelector<HTMLParagraphElement>('#status-text')!;
+  const avatarInfo = document.querySelector<HTMLElement>('#avatar-info')!;
+  const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-name')!;
+  const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
+  const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
+  const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
 
-const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
-const webcamVideo = document.querySelector<HTMLVideoElement>('#webcam-video')!;
-const webcamOverlay = document.querySelector<HTMLCanvasElement>('#webcam-overlay')!;
-const previewCloseBtn = document.querySelector<HTMLButtonElement>('#preview-close-btn')!;
+  const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
+  const webcamVideo = document.querySelector<HTMLVideoElement>('#webcam-video')!;
+  const webcamOverlay = document.querySelector<HTMLCanvasElement>('#webcam-overlay')!;
+  const previewCloseBtn = document.querySelector<HTMLButtonElement>('#preview-close-btn')!;
 
-const trackingStatus = document.querySelector<HTMLSpanElement>('#tracking-status')!;
-const webcamBtn = document.querySelector<HTMLButtonElement>('#webcam-btn')!;
-const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
-const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
-const previewBtn = document.querySelector<HTMLButtonElement>('#preview-btn')!;
-const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
-const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
-const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
-const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
-const micThresholdMark = document.querySelector<HTMLDivElement>('#mic-threshold-mark')!;
-const micThresholdSlider = document.querySelector<HTMLInputElement>('#mic-threshold-slider')!;
-const micThresholdValue = document.querySelector<HTMLSpanElement>('#mic-threshold-value')!;
-const micBounceSlider = document.querySelector<HTMLInputElement>('#mic-bounce-slider')!;
-const micBounceValue = document.querySelector<HTMLSpanElement>('#mic-bounce-value')!;
+  const trackingStatus = document.querySelector<HTMLSpanElement>('#tracking-status')!;
+  const webcamBtn = document.querySelector<HTMLButtonElement>('#webcam-btn')!;
+  const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
+  const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
+  const previewBtn = document.querySelector<HTMLButtonElement>('#preview-btn')!;
+  const smoothingSlider = document.querySelector<HTMLInputElement>('#smoothing-slider')!;
+  const smoothingValue = document.querySelector<HTMLSpanElement>('#smoothing-value')!;
+  const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
+  const micMeterFill = document.querySelector<HTMLDivElement>('#mic-meter-fill')!;
+  const micThresholdMark = document.querySelector<HTMLDivElement>('#mic-threshold-mark')!;
+  const micThresholdSlider = document.querySelector<HTMLInputElement>('#mic-threshold-slider')!;
+  const micThresholdValue = document.querySelector<HTMLSpanElement>('#mic-threshold-value')!;
+  const micBounceSlider = document.querySelector<HTMLInputElement>('#mic-bounce-slider')!;
+  const micBounceValue = document.querySelector<HTMLSpanElement>('#mic-bounce-value')!;
 
-const faceSection = document.querySelector<HTMLElement>('#face-section')!;
-const faceModeButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
-);
-const faceSettingsDetails = document.querySelector<HTMLDetailsElement>('#face-settings-details')!;
-const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
-const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
-const faceModeLabel = document.querySelector<HTMLSpanElement>('#face-mode-label')!;
-const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
-const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
-const uvPreviewHint = document.querySelector<HTMLSpanElement>('#uv-preview-hint')!;
-const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
-const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
-const pinStepDot = document.querySelector<HTMLSpanElement>('#pin-step-dot')!;
-const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
-const pinCancelBtn = document.querySelector<HTMLButtonElement>('#pin-cancel-btn')!;
-const faceIntensitySlider = document.querySelector<HTMLInputElement>('#face-intensity-slider')!;
-const faceIntensityValue = document.querySelector<HTMLSpanElement>('#face-intensity-value')!;
-const mouthNarrowSlider = document.querySelector<HTMLInputElement>('#mouth-narrow-slider')!;
-const mouthNarrowValue = document.querySelector<HTMLSpanElement>('#mouth-narrow-value')!;
-const blinkMinSlider = document.querySelector<HTMLInputElement>('#blink-min-slider')!;
-const blinkMinValue = document.querySelector<HTMLSpanElement>('#blink-min-value')!;
-const faceTestBlinkBtn = document.querySelector<HTMLButtonElement>('#face-test-blink-btn')!;
-const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
-
-const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
-const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
-const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
-const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
-const partsSummary = document.querySelector<HTMLSpanElement>('#parts-summary')!;
-const pickModeBtn = document.querySelector<HTMLButtonElement>('#pick-mode-btn')!;
-const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
-const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
-
-const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
-const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
-const resetHeadBtn = document.querySelector<HTMLButtonElement>('#reset-head-btn')!;
-const yawSlider = document.querySelector<HTMLInputElement>('#yaw-slider')!;
-const yawValue = document.querySelector<HTMLSpanElement>('#yaw-value')!;
-const pitchSlider = document.querySelector<HTMLInputElement>('#pitch-slider')!;
-const pitchValue = document.querySelector<HTMLSpanElement>('#pitch-value')!;
-const rollSlider = document.querySelector<HTMLInputElement>('#roll-slider')!;
-const rollValue = document.querySelector<HTMLSpanElement>('#roll-value')!;
-
-const resetCameraBtn = document.querySelector<HTMLButtonElement>('#reset-camera-btn')!;
-const lightButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>('[data-light-preset]')
-);
-const brightnessSlider = document.querySelector<HTMLInputElement>('#brightness-slider')!;
-const brightnessValue = document.querySelector<HTMLSpanElement>('#brightness-value')!;
-const bgButtons = Array.from(
-  document.querySelectorAll<HTMLButtonElement>('[data-bg-mode]')
-);
-
-const viewer = new AvatarViewer(viewport);
-const faceTracker = new FaceTracker();
-const micTracker = new MicTracker();
-
-let activeRig: AvatarRig | null = null;
-let activeFaceRig: ProceduralFaceRig | null = null;
-let faceRigEnabled = true;
-let showFaceBoxes = false;
-let activePinStep: 0 | 1 | 2 | 3 = 0;
-let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
-let collectedIslandIds: Partial<{ leftEye: number[]; rightEye: number[]; mouth: number[] }> = {};
-let isDraggingUvPreview = false;
-let uvPreviewDragStart = { x: 0, y: 0 };
-
-const PIN_STEP_META: Record<1 | 2 | 3, { label: string; color: string }> = {
-  1: { label: '1/3 Drag or click Left Eye', color: '#38bdf8' },
-  2: { label: '2/3 Drag or click Right Eye', color: '#34d399' },
-  3: { label: '3/3 Drag or click Mouth', color: '#fb7185' },
-};
-let activeGuideRadius = 0.85;
-let backgroundMode: BackgroundMode = 'dark';
-let guideEnabled = true;
-let previewEnabled = true;
-let pickModeEnabled = false;
-let isLoading = false;
-let isStartingWebcam = false;
-let lastStatusUpdateMs = 0;
-
-let manualYaw = 0;
-let manualPitch = 0;
-let manualRoll = 0;
-let smoothingRatio = 0.4;
-
-function setStatus(message: string, variant: 'idle' | 'loading' | 'ok' | 'error'): void {
-  statusText.textContent = message;
-  statusText.dataset.variant = variant;
-}
-
-function isPreviewVisibleNow(): boolean {
-  return (
-    faceTracker.isActive() &&
-    previewEnabled &&
-    backgroundMode === 'dark' &&
-    !panel.hidden
+  const faceSection = document.querySelector<HTMLElement>('#face-section')!;
+  const faceModeButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-face-mode]')
   );
-}
+  const faceSettingsDetails = document.querySelector<HTMLDetailsElement>('#face-settings-details')!;
+  const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
+  const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
+  const faceModeLabel = document.querySelector<HTMLSpanElement>('#face-mode-label')!;
+  const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
+  const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
+  const uvPreviewHint = document.querySelector<HTMLSpanElement>('#uv-preview-hint')!;
+  const faceSourcePill = document.querySelector<HTMLSpanElement>('#face-source-pill')!;
+  const pinGuide = document.querySelector<HTMLDivElement>('#pin-guide')!;
+  const pinStepDot = document.querySelector<HTMLSpanElement>('#pin-step-dot')!;
+  const pinStepText = document.querySelector<HTMLSpanElement>('#pin-step-text')!;
+  const pinCancelBtn = document.querySelector<HTMLButtonElement>('#pin-cancel-btn')!;
+  const faceIntensitySlider = document.querySelector<HTMLInputElement>('#face-intensity-slider')!;
+  const faceIntensityValue = document.querySelector<HTMLSpanElement>('#face-intensity-value')!;
+  const mouthNarrowSlider = document.querySelector<HTMLInputElement>('#mouth-narrow-slider')!;
+  const mouthNarrowValue = document.querySelector<HTMLSpanElement>('#mouth-narrow-value')!;
+  const blinkMinSlider = document.querySelector<HTMLInputElement>('#blink-min-slider')!;
+  const blinkMinValue = document.querySelector<HTMLSpanElement>('#blink-min-value')!;
+  const faceTestBlinkBtn = document.querySelector<HTMLButtonElement>('#face-test-blink-btn')!;
+  const faceTestTalkBtn = document.querySelector<HTMLButtonElement>('#face-test-talk-btn')!;
 
-function syncPreviewVisibility(): void {
-  webcamPreview.hidden = !isPreviewVisibleNow();
-}
+  const rigSection = document.querySelector<HTMLElement>('#rig-section')!;
+  const guideToggleBtn = document.querySelector<HTMLButtonElement>('#guide-toggle-btn')!;
+  const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
+  const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
+  const partsSummary = document.querySelector<HTMLSpanElement>('#parts-summary')!;
+  const pickModeBtn = document.querySelector<HTMLButtonElement>('#pick-mode-btn')!;
+  const resetPartsBtn = document.querySelector<HTMLButtonElement>('#reset-parts-btn')!;
+  const partsList = document.querySelector<HTMLDivElement>('#parts-list')!;
 
-function syncManualTestState(): void {
-  const camActive = faceTracker.isActive();
-  yawSlider.disabled = camActive;
-  pitchSlider.disabled = camActive;
-  rollSlider.disabled = camActive;
-  resetHeadBtn.disabled = camActive;
-  testPausedNote.hidden = !camActive;
-  headTestPill.textContent = camActive ? 'Paused' : 'Manual';
-}
+  const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
+  const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
+  const resetHeadBtn = document.querySelector<HTMLButtonElement>('#reset-head-btn')!;
+  const yawSlider = document.querySelector<HTMLInputElement>('#yaw-slider')!;
+  const yawValue = document.querySelector<HTMLSpanElement>('#yaw-value')!;
+  const pitchSlider = document.querySelector<HTMLInputElement>('#pitch-slider')!;
+  const pitchValue = document.querySelector<HTMLSpanElement>('#pitch-value')!;
+  const rollSlider = document.querySelector<HTMLInputElement>('#roll-slider')!;
+  const rollValue = document.querySelector<HTMLSpanElement>('#roll-value')!;
 
-function setPanelVisible(visible: boolean): void {
-  panel.hidden = !visible;
-  showPanelBtn.hidden = visible;
-  syncPreviewVisibility();
-}
+  const lightButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-light-preset]')
+  );
+  const brightnessSlider = document.querySelector<HTMLInputElement>('#brightness-slider')!;
+  const brightnessValue = document.querySelector<HTMLSpanElement>('#brightness-value')!;
+  const bgButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-bg-mode]')
+  );
+  const obsStatusPill = document.querySelector<HTMLSpanElement>('#obs-status-pill')!;
+  const copyObsUrlBtn = document.querySelector<HTMLButtonElement>('#copy-obs-url-btn')!;
+  const cameraPresetButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-camera-preset]')
+  );
 
-function setBackgroundMode(mode: BackgroundMode): void {
-  backgroundMode = mode;
-  viewer.setBackground(mode);
-  for (const btn of bgButtons) {
-    btn.classList.toggle('active', btn.dataset.bgMode === mode);
+  const appSettings = loadAppSettings();
+  const viewer = new AvatarViewer(viewport);
+  const faceTracker = new FaceTracker();
+  const micTracker = new MicTracker();
+
+  let activeRig: AvatarRig | null = null;
+  let activeFaceRig: ProceduralFaceRig | null = null;
+  let activeUsername = '';
+  let activeCameraPreset: CameraPreset | null = 'bust';
+  let faceRigEnabled = true;
+  let showFaceBoxes = false;
+  let activePinStep: 0 | 1 | 2 | 3 = 0;
+  let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
+  let collectedIslandIds: Partial<{ leftEye: number[]; rightEye: number[]; mouth: number[] }> = {};
+  let isDraggingUvPreview = false;
+  let uvPreviewDragStart = { x: 0, y: 0 };
+
+  const PIN_STEP_META: Record<1 | 2 | 3, { label: string; color: string }> = {
+    1: { label: '1/3 Drag or click Left Eye', color: '#38bdf8' },
+    2: { label: '2/3 Drag or click Right Eye', color: '#34d399' },
+    3: { label: '3/3 Drag or click Mouth', color: '#fb7185' },
+  };
+
+  let activeGuideRadius = 0.85;
+  let backgroundMode: BackgroundMode = appSettings.backgroundMode;
+  let lightingPreset: LightingPreset = appSettings.lightingPreset;
+  let brightness = appSettings.brightness;
+  let guideEnabled = false;
+  let previewEnabled = appSettings.previewEnabled;
+  let pickModeEnabled = false;
+  let isLoading = false;
+  let isStartingWebcam = false;
+  let lastStatusUpdateMs = 0;
+  let statePushTimer: number | null = null;
+  let profileSaveTimer: number | null = null;
+  let copyFeedbackTimer: number | null = null;
+
+  let manualYaw = 0;
+  let manualPitch = 0;
+  let manualRoll = 0;
+  let smoothingRatio = appSettings.smoothing;
+
+  function buildSyncStatePacket(): SyncStatePacket | null {
+    if (!activeUsername || !activeRig) return null;
+    const faceSync = activeFaceRig?.exportSyncData();
+    return {
+      username: activeUsername,
+      lightingPreset,
+      brightness,
+      neckRatio: activeRig.getNeckRatio(),
+      partOverrides: activeRig.getOverrides(),
+      faceRigEnabled,
+      faceRigSettings: activeFaceRig?.getSettings() ?? {
+        intensity: 1,
+        restNarrow: 0.45,
+        blinkMinScale: 0.24,
+      },
+      faceMode: faceSync?.mode,
+      facePins: faceSync?.pins,
+      faceIslands: faceSync?.islands,
+      camera: viewer.getCameraPose(),
+    };
   }
-  syncPreviewVisibility();
-}
 
-function setPickMode(enabled: boolean): void {
-  if (enabled && activePinStep > 0) {
-    cancelPinFace();
-  }
-  pickModeEnabled = enabled;
-  pickModeBtn.classList.toggle('active', enabled);
-  pickModeBtn.setAttribute('aria-pressed', String(enabled));
-  viewer.setPickMode(enabled, (meshName) => {
-    if (!activeRig) return;
-    activeRig.togglePart(meshName);
-    syncRigUI();
+  const controlSync = new ControlSyncClient((overlayCount) => {
+    const connected = overlayCount > 0;
+    obsStatusPill.textContent = connected
+      ? overlayCount > 1
+        ? `OBS Connected (${overlayCount})`
+        : 'OBS Connected'
+      : 'Waiting for OBS';
+    obsStatusPill.classList.toggle('connected', connected);
+    if (connected) {
+      pushSyncStateImmediate();
+    }
   });
-}
 
-function updateFaceSourcePill(source: FaceAnchors['source']): void {
-  if (source === 'saved') {
-    faceSourcePill.textContent = 'Pinned';
-  } else if (source === 'auto') {
-    faceSourcePill.textContent = 'Auto';
-  } else {
-    faceSourcePill.textContent = 'Default';
+  function pushSyncStateImmediate(): void {
+    if (statePushTimer !== null) {
+      window.clearTimeout(statePushTimer);
+      statePushTimer = null;
+    }
+    const packet = buildSyncStatePacket();
+    if (packet) {
+      controlSync.sendState(packet);
+    }
   }
-}
 
-function syncUvPreviewVisibility(): void {
-  const is2D = activeFaceRig?.getMode() === '2d-canvas';
-  const pinning2D = activePinStep > 0 && is2D;
-  faceUvPreviewWrap.hidden = !(is2D && (showFaceBoxes || pinning2D));
-  uvPreviewHint.hidden = !pinning2D;
-  faceUvPreviewCanvas.classList.toggle('pinning', pinning2D);
-}
-
-function syncPinStepUI(): void {
-  if (activePinStep === 0) return;
-  const meta = PIN_STEP_META[activePinStep];
-  pinStepText.textContent = meta.label;
-  pinStepDot.style.background = meta.color;
-  viewer.setRegionPickColor(meta.color);
-  if (activeFaceRig?.getMode() === '2d-canvas') {
-    activeFaceRig.renderPreviewSnapshot(collectedPins);
+  function scheduleSyncState(delayMs = 80): void {
+    if (statePushTimer !== null) return;
+    statePushTimer = window.setTimeout(() => {
+      statePushTimer = null;
+      const packet = buildSyncStatePacket();
+      if (packet) {
+        controlSync.sendState(packet);
+      }
+    }, delayMs);
   }
-}
 
-function cancelPinFace(): void {
-  activePinStep = 0;
-  collectedPins = {};
-  collectedIslandIds = {};
-  isDraggingUvPreview = false;
-  pinGuide.hidden = true;
-  pinFaceBtn.classList.remove('btn-active');
-  viewer.setRegionPickTarget(null);
-  activeFaceRig?.clearPinMarkers();
-  activeFaceRig?.setPinningPaused(false);
-  activeRig?.setHeadAccessoriesHidden(false);
-  syncUvPreviewVisibility();
-}
+  function persistCurrentAvatarProfileImmediate(): void {
+    if (!activeUsername || !activeRig) return;
+    if (profileSaveTimer !== null) {
+      window.clearTimeout(profileSaveTimer);
+      profileSaveTimer = null;
+    }
+    saveAvatarProfile(activeUsername, {
+      neckRatio: activeRig.getNeckRatio(),
+      partOverrides: activeRig.getOverrides(),
+      faceRigEnabled,
+      cameraPreset: activeCameraPreset,
+      cameraPose: viewer.getCameraPose(),
+    });
+  }
 
-function commit2DPinStep(pin: FacePinPoint): void {
-  if (!activeFaceRig || !activeRig || activePinStep === 0) return;
-  const markerPoints = () => ({
-    leftEye: collectedPins.leftEye?.point,
-    rightEye: collectedPins.rightEye?.point,
-    mouth: collectedPins.mouth?.point,
-  });
+  function scheduleSaveAvatarProfile(delayMs = 200): void {
+    if (!activeUsername || !activeRig) return;
+    if (profileSaveTimer !== null) {
+      window.clearTimeout(profileSaveTimer);
+    }
+    profileSaveTimer = window.setTimeout(() => {
+      profileSaveTimer = null;
+      persistCurrentAvatarProfileImmediate();
+    }, delayMs);
+  }
 
-  if (activePinStep === 1) {
-    collectedPins.leftEye = pin;
-    activeFaceRig.showPinMarkers(markerPoints());
-    activePinStep = 2;
-    syncPinStepUI();
-  } else if (activePinStep === 2) {
-    collectedPins.rightEye = pin;
-    activeFaceRig.showPinMarkers(markerPoints());
-    activePinStep = 3;
-    syncPinStepUI();
-  } else if (activePinStep === 3) {
-    collectedPins.mouth = pin;
-    activeFaceRig.showPinMarkers(markerPoints());
-    const rigRef = activeFaceRig;
-    const saved = rigRef.setPinnedAnchors(
-      collectedPins.leftEye!,
-      collectedPins.rightEye!,
-      collectedPins.mouth
+  function setStatus(message: string, variant: 'idle' | 'loading' | 'ok' | 'error'): void {
+    statusText.textContent = message;
+    statusText.dataset.variant = variant;
+  }
+
+  function syncCameraPresetButtons(preset: CameraPreset | null): void {
+    activeCameraPreset = preset;
+    for (const btn of cameraPresetButtons) {
+      btn.classList.toggle('active', preset !== null && btn.dataset.cameraPreset === preset);
+    }
+  }
+
+  function syncFaceModeButtons(enabled: boolean): void {
+    faceRigEnabled = enabled;
+    for (const b of faceModeButtons) {
+      b.classList.toggle('active', b.dataset.faceMode === (enabled ? 'on' : 'off'));
+    }
+  }
+
+  function renderRecentChips(): void {
+    const list = appSettings.recentUsernames;
+    recentAvatars.innerHTML = '';
+    if (list.length === 0) {
+      recentAvatars.hidden = true;
+      return;
+    }
+    recentAvatars.hidden = false;
+    const activeLower = activeUsername.toLowerCase();
+    for (const name of list) {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = 'recent-chip';
+      if (activeLower && name.toLowerCase() === activeLower) {
+        chip.classList.add('active');
+      }
+      chip.textContent = name;
+      chip.addEventListener('click', () => {
+        if (isLoading) return;
+        usernameInput.value = name;
+        void loadAvatarByUsername(name);
+      });
+      recentAvatars.appendChild(chip);
+    }
+  }
+
+  function isPreviewVisibleNow(): boolean {
+    return (
+      faceTracker.isActive() &&
+      previewEnabled &&
+      backgroundMode === 'dark' &&
+      !panel.hidden
     );
-    updateFaceSourcePill(saved.source);
+  }
+
+  function syncPreviewVisibility(): void {
+    webcamPreview.hidden = !isPreviewVisibleNow();
+  }
+
+  function syncManualTestState(): void {
+    const camActive = faceTracker.isActive();
+    yawSlider.disabled = camActive;
+    pitchSlider.disabled = camActive;
+    rollSlider.disabled = camActive;
+    resetHeadBtn.disabled = camActive;
+    testPausedNote.hidden = !camActive;
+    headTestPill.textContent = camActive ? 'Paused' : 'Manual';
+  }
+
+  function setPanelVisible(visible: boolean): void {
+    panel.hidden = !visible;
+    showPanelBtn.hidden = visible;
+    syncPreviewVisibility();
+  }
+
+  function setBackgroundMode(mode: BackgroundMode, persist = true): void {
+    backgroundMode = mode;
+    viewer.setBackground(mode);
+    for (const btn of bgButtons) {
+      btn.classList.toggle('active', btn.dataset.bgMode === mode);
+    }
+    syncPreviewVisibility();
+    if (persist) {
+      appSettings.backgroundMode = mode;
+      saveAppSettings(appSettings);
+    }
+  }
+
+  function setLightingMode(preset: LightingPreset, persist = true): void {
+    lightingPreset = preset;
+    viewer.setLightingPreset(preset);
+    for (const b of lightButtons) {
+      b.classList.toggle('active', b.dataset.lightPreset === preset);
+    }
+    if (persist) {
+      appSettings.lightingPreset = preset;
+      saveAppSettings(appSettings);
+    }
+    scheduleSyncState(40);
+  }
+
+  function setBrightnessValue(val: number, persist = true): void {
+    brightness = Math.min(2.0, Math.max(0.5, val));
+    viewer.setBrightness(brightness);
+    brightnessSlider.value = brightness.toFixed(2);
+    brightnessValue.textContent = `${Math.round(brightness * 100)}%`;
+    if (persist) {
+      appSettings.brightness = brightness;
+      saveAppSettings(appSettings);
+    }
+    scheduleSyncState(80);
+  }
+
+  function setPickMode(enabled: boolean): void {
+    if (enabled && activePinStep > 0) {
+      cancelPinFace();
+    }
+    pickModeEnabled = enabled;
+    pickModeBtn.classList.toggle('active', enabled);
+    pickModeBtn.setAttribute('aria-pressed', String(enabled));
+    viewer.setPickMode(enabled, (meshName) => {
+      if (!activeRig) return;
+      activeRig.togglePart(meshName);
+      syncRigUI();
+      persistCurrentAvatarProfileImmediate();
+      pushSyncStateImmediate();
+    });
+  }
+
+  function updateFaceSourcePill(source: FaceAnchors['source']): void {
+    if (source === 'saved') {
+      faceSourcePill.textContent = 'Pinned';
+    } else if (source === 'auto') {
+      faceSourcePill.textContent = 'Auto';
+    } else {
+      faceSourcePill.textContent = 'Default';
+    }
+  }
+
+  function syncUvPreviewVisibility(): void {
+    const is2D = activeFaceRig?.getMode() === '2d-canvas';
+    const pinning2D = activePinStep > 0 && is2D;
+    faceUvPreviewWrap.hidden = !(is2D && (showFaceBoxes || pinning2D));
+    uvPreviewHint.hidden = !pinning2D;
+    faceUvPreviewCanvas.classList.toggle('pinning', pinning2D);
+  }
+
+  function syncPinStepUI(): void {
+    if (activePinStep === 0) return;
+    const meta = PIN_STEP_META[activePinStep];
+    pinStepText.textContent = meta.label;
+    pinStepDot.style.background = meta.color;
+    viewer.setRegionPickColor(meta.color);
+    if (activeFaceRig?.getMode() === '2d-canvas') {
+      activeFaceRig.renderPreviewSnapshot(collectedPins);
+    }
+  }
+
+  function cancelPinFace(): void {
     activePinStep = 0;
     collectedPins = {};
     collectedIslandIds = {};
@@ -605,732 +915,937 @@ function commit2DPinStep(pin: FacePinPoint): void {
     pinGuide.hidden = true;
     pinFaceBtn.classList.remove('btn-active');
     viewer.setRegionPickTarget(null);
-    rigRef.setPinningPaused(false);
-    activeRig.setHeadAccessoriesHidden(false);
+    activeFaceRig?.clearPinMarkers();
+    activeFaceRig?.setPinningPaused(false);
+    activeRig?.setHeadAccessoriesHidden(false);
     syncUvPreviewVisibility();
-    window.setTimeout(() => {
-      if (activeFaceRig === rigRef && activePinStep === 0) {
-        rigRef.clearPinMarkers();
-      }
-    }, 500);
-    rigRef.triggerTestBlink();
-    setStatus('Face boxes saved for this username.', 'ok');
-  }
-}
-
-function startPinFace(): void {
-  if (!activeRig || !activeFaceRig) return;
-  if (activePinStep > 0) {
-    cancelPinFace();
-    return;
   }
 
-  setPickMode(false);
-  activePinStep = 1;
-  collectedPins = {};
-  collectedIslandIds = {};
-  isDraggingUvPreview = false;
-  pinGuide.hidden = false;
-  pinFaceBtn.classList.add('btn-active');
-  activeRig.setHeadAccessoriesHidden(true);
-  activeRig.resetHeadRotation();
-  activeFaceRig.setPinningPaused(true);
-
-  if (activeFaceRig.getMode() === '2d-canvas') {
-    faceSettingsDetails.open = true;
-  }
-  syncUvPreviewVisibility();
-
-  const headMesh = activeFaceRig.headMesh;
-  activeFaceRig.clearPinMarkers();
-  syncPinStepUI();
-
-  viewer.setRegionPickTarget(
-    headMesh,
-    (result) => {
-      if (!activeFaceRig || !activeRig || activePinStep === 0) return;
-      headMesh.updateMatrixWorld(true);
-
-      const markerPoints = () => ({
-        leftEye: collectedPins.leftEye?.point,
-        rightEye: collectedPins.rightEye?.point,
-        mouth: collectedPins.mouth?.point,
-      });
-
-      if (activeFaceRig.getMode() === '3d-islands') {
-        let pickedIds: number[] = [];
-        let markerPt: { x: number; y: number; z: number } | null = null;
-
-        if (result.kind === 'click' && result.clickHit) {
-          const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
-          const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
-          const id = activeFaceRig.pickIslandFromHit(localTuple, result.clickHit.object);
-          if (id !== null) {
-            pickedIds = [id];
-            markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds) ?? localTuple;
-          }
-        } else if (result.kind === 'box' && result.screenBox) {
-          pickedIds = activeFaceRig.pickIslandsInScreenBox(
-            result.screenBox,
-            result.viewportRect,
-            viewer.getCamera()
-          );
-          if (pickedIds.length > 0) {
-            markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds);
-          }
-        }
-
-        if (pickedIds.length === 0 || !markerPt) {
-          setStatus('No face pieces selected. Drag around or click the eye/mouth.', 'error');
-          return;
-        }
-
-        const markerPin: FacePinPoint = {
-          point: markerPt,
-          uv: { u: 0.5, v: 0.5 },
-        };
-
-        if (activePinStep === 1) {
-          collectedIslandIds.leftEye = pickedIds;
-          collectedPins.leftEye = markerPin;
-          activeFaceRig.showPinMarkers(markerPoints());
-          activePinStep = 2;
-          syncPinStepUI();
-        } else if (activePinStep === 2) {
-          collectedIslandIds.rightEye = pickedIds;
-          collectedPins.rightEye = markerPin;
-          activeFaceRig.showPinMarkers(markerPoints());
-          activePinStep = 3;
-          syncPinStepUI();
-        } else if (activePinStep === 3) {
-          collectedIslandIds.mouth = pickedIds;
-          collectedPins.mouth = markerPin;
-          activeFaceRig.showPinMarkers(markerPoints());
-          const rigRef = activeFaceRig;
-          const saved = rigRef.setPinnedIslands(
-            collectedIslandIds.leftEye!,
-            collectedIslandIds.rightEye!,
-            collectedIslandIds.mouth
-          );
-          updateFaceSourcePill(saved.source);
-          activePinStep = 0;
-          collectedPins = {};
-          collectedIslandIds = {};
-          pinGuide.hidden = true;
-          pinFaceBtn.classList.remove('btn-active');
-          viewer.setRegionPickTarget(null);
-          rigRef.setPinningPaused(false);
-          activeRig.setHeadAccessoriesHidden(false);
-          syncUvPreviewVisibility();
-          window.setTimeout(() => {
-            if (activeFaceRig === rigRef && activePinStep === 0) {
-              rigRef.clearPinMarkers();
-            }
-          }, 500);
-          rigRef.triggerTestBlink();
-          setStatus('Face pieces saved for this username.', 'ok');
-        }
-        return;
-      }
-
-      // 2D Canvas Scale mode: exact UV box on drag, flood-fill point on short click
-      if (result.kind === 'click') {
-        if (!result.clickHit?.uv) {
-          setStatus('Clicked point has no UV coordinates.', 'error');
-          return;
-        }
-        const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
-        commit2DPinStep({
-          point: { x: localPt.x, y: localPt.y, z: localPt.z },
-          uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
-        });
-        return;
-      }
-
-      const uvHits = result.boxHits.filter((h) => h.uv !== null);
-      if (uvHits.length === 0) {
-        setStatus('No face surface inside box. Drag across the head.', 'error');
-        return;
-      }
-
-      let minU = Infinity;
-      let maxU = -Infinity;
-      let minV = Infinity;
-      let maxV = -Infinity;
-      let sumX = 0;
-      let sumY = 0;
-      let sumZ = 0;
-
-      for (const h of uvHits) {
-        const u = h.uv!.x;
-        const v = h.uv!.y;
-        if (u < minU) minU = u;
-        if (u > maxU) maxU = u;
-        if (v < minV) minV = v;
-        if (v > maxV) maxV = v;
-        const lp = headMesh.worldToLocal(h.point.clone());
-        sumX += lp.x;
-        sumY += lp.y;
-        sumZ += lp.z;
-      }
-
-      const count = uvHits.length;
-      commit2DPinStep({
-        point: { x: sumX / count, y: sumY / count, z: sumZ / count },
-        uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
-        uvRect: { minU, maxU, minV, maxV },
-      });
-    },
-    PIN_STEP_META[1].color
-  );
-}
-
-function syncRigUI(): void {
-  if (!activeRig) return;
-
-  const parts = activeRig.getParts();
-  const headCount = parts.filter((p) => p.part === 'head').length;
-  const bodyCount = parts.length - headCount;
-  partsSummary.textContent = `${headCount}H · ${bodyCount}B`;
-
-  viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
-
-  partsList.innerHTML = '';
-  for (const part of parts) {
-    const row = document.createElement('div');
-    row.className = 'part-row';
-
-    const nameEl = document.createElement('span');
-    nameEl.className = 'part-name mono';
-    nameEl.title = `${part.name} (centerY: ${part.centerY})`;
-    nameEl.textContent = part.isOverridden ? `${part.name} *` : part.name;
-
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'part-pill';
-    btn.dataset.part = part.part;
-    btn.textContent = part.part === 'head' ? 'Head' : 'Body';
-    btn.addEventListener('click', () => {
-      if (!activeRig) return;
-      activeRig.togglePart(part.name);
-      syncRigUI();
+  function commit2DPinStep(pin: FacePinPoint): void {
+    if (!activeFaceRig || !activeRig || activePinStep === 0) return;
+    const markerPoints = () => ({
+      leftEye: collectedPins.leftEye?.point,
+      rightEye: collectedPins.rightEye?.point,
+      mouth: collectedPins.mouth?.point,
     });
 
-    row.append(nameEl, btn);
-    partsList.appendChild(row);
-  }
-}
-
-function updateManualLabels(): void {
-  manualYaw = Number.parseFloat(yawSlider.value);
-  manualPitch = Number.parseFloat(pitchSlider.value);
-  manualRoll = Number.parseFloat(rollSlider.value);
-  yawValue.textContent = `${manualYaw}°`;
-  pitchValue.textContent = `${manualPitch}°`;
-  rollValue.textContent = `${manualRoll}°`;
-}
-
-function resetHeadRotationUI(): void {
-  yawSlider.value = '0';
-  pitchSlider.value = '0';
-  rollSlider.value = '0';
-  updateManualLabels();
-  activeRig?.resetHeadRotation();
-}
-
-function updateTrackingStatusBadge(fps: number, delegate: 'GPU' | 'CPU' | null): void {
-  const camActive = faceTracker.isActive();
-  const micActive = micTracker.isActive();
-  if (camActive) {
-    const dev = delegate ?? '...';
-    const fpsText = fps > 0 ? `${fps} FPS` : '...';
-    trackingStatus.textContent = `${fpsText} · ${dev}`;
-  } else if (micActive) {
-    trackingStatus.textContent = 'Mic';
-  } else {
-    trackingStatus.textContent = 'Idle';
-  }
-}
-
-viewer.setFrameCallback((dt) => {
-  const previewVisible = isPreviewVisibleNow();
-  const faceState = faceTracker.isActive()
-    ? faceTracker.processFrame(previewVisible)
-    : null;
-
-  const micReading = micTracker.update(dt);
-  if (micReading.active) {
-    micMeterFill.style.width = `${Math.round(micReading.rawLevel * 100)}%`;
-    micMeterFill.dataset.speaking = micReading.speaking > 0.02 ? 'true' : 'false';
-  } else {
-    micMeterFill.style.width = '0%';
-    micMeterFill.dataset.speaking = 'false';
+    if (activePinStep === 1) {
+      collectedPins.leftEye = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
+      activePinStep = 2;
+      syncPinStepUI();
+    } else if (activePinStep === 2) {
+      collectedPins.rightEye = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
+      activePinStep = 3;
+      syncPinStepUI();
+    } else if (activePinStep === 3) {
+      collectedPins.mouth = pin;
+      activeFaceRig.showPinMarkers(markerPoints());
+      const rigRef = activeFaceRig;
+      const saved = rigRef.setPinnedAnchors(
+        collectedPins.leftEye!,
+        collectedPins.rightEye!,
+        collectedPins.mouth
+      );
+      updateFaceSourcePill(saved.source);
+      activePinStep = 0;
+      collectedPins = {};
+      collectedIslandIds = {};
+      isDraggingUvPreview = false;
+      pinGuide.hidden = true;
+      pinFaceBtn.classList.remove('btn-active');
+      viewer.setRegionPickTarget(null);
+      rigRef.setPinningPaused(false);
+      activeRig.setHeadAccessoriesHidden(false);
+      syncUvPreviewVisibility();
+      pushSyncStateImmediate();
+      window.setTimeout(() => {
+        if (activeFaceRig === rigRef && activePinStep === 0) {
+          rigRef.clearPinMarkers();
+        }
+      }, 500);
+      rigRef.triggerTestBlink();
+      setStatus('Face boxes saved for this username.', 'ok');
+    }
   }
 
-  const nowMs = performance.now();
-  if (nowMs - lastStatusUpdateMs >= 450) {
-    lastStatusUpdateMs = nowMs;
-    updateTrackingStatusBadge(faceState?.fps ?? 0, faceState?.delegate ?? null);
+  function startPinFace(): void {
+    if (!activeRig || !activeFaceRig) return;
+    if (activePinStep > 0) {
+      cancelPinFace();
+      return;
+    }
+
+    setPickMode(false);
+    activePinStep = 1;
+    collectedPins = {};
+    collectedIslandIds = {};
+    isDraggingUvPreview = false;
+    pinGuide.hidden = false;
+    pinFaceBtn.classList.add('btn-active');
+    activeRig.setHeadAccessoriesHidden(true);
+    activeRig.resetHeadRotation();
+    activeFaceRig.setPinningPaused(true);
+
+    if (activeFaceRig.getMode() === '2d-canvas') {
+      faceSettingsDetails.open = true;
+    }
+    syncUvPreviewVisibility();
+
+    const headMesh = activeFaceRig.headMesh;
+    activeFaceRig.clearPinMarkers();
+    syncPinStepUI();
+
+    viewer.setRegionPickTarget(
+      headMesh,
+      (result) => {
+        if (!activeFaceRig || !activeRig || activePinStep === 0) return;
+        headMesh.updateMatrixWorld(true);
+
+        const markerPoints = () => ({
+          leftEye: collectedPins.leftEye?.point,
+          rightEye: collectedPins.rightEye?.point,
+          mouth: collectedPins.mouth?.point,
+        });
+
+        if (activeFaceRig.getMode() === '3d-islands') {
+          let pickedIds: number[] = [];
+          let markerPt: { x: number; y: number; z: number } | null = null;
+
+          if (result.kind === 'click' && result.clickHit) {
+            const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
+            const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
+            const id = activeFaceRig.pickIslandFromHit(localTuple, result.clickHit.object);
+            if (id !== null) {
+              pickedIds = [id];
+              markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds) ?? localTuple;
+            }
+          } else if (result.kind === 'box' && result.screenBox) {
+            pickedIds = activeFaceRig.pickIslandsInScreenBox(
+              result.screenBox,
+              result.viewportRect,
+              viewer.getCamera()
+            );
+            if (pickedIds.length > 0) {
+              markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds);
+            }
+          }
+
+          if (pickedIds.length === 0 || !markerPt) {
+            setStatus('No face pieces selected. Drag around or click the eye/mouth.', 'error');
+            return;
+          }
+
+          const markerPin: FacePinPoint = {
+            point: markerPt,
+            uv: { u: 0.5, v: 0.5 },
+          };
+
+          if (activePinStep === 1) {
+            collectedIslandIds.leftEye = pickedIds;
+            collectedPins.leftEye = markerPin;
+            activeFaceRig.showPinMarkers(markerPoints());
+            activePinStep = 2;
+            syncPinStepUI();
+          } else if (activePinStep === 2) {
+            collectedIslandIds.rightEye = pickedIds;
+            collectedPins.rightEye = markerPin;
+            activeFaceRig.showPinMarkers(markerPoints());
+            activePinStep = 3;
+            syncPinStepUI();
+          } else if (activePinStep === 3) {
+            collectedIslandIds.mouth = pickedIds;
+            collectedPins.mouth = markerPin;
+            activeFaceRig.showPinMarkers(markerPoints());
+            const rigRef = activeFaceRig;
+            const saved = rigRef.setPinnedIslands(
+              collectedIslandIds.leftEye!,
+              collectedIslandIds.rightEye!,
+              collectedIslandIds.mouth
+            );
+            updateFaceSourcePill(saved.source);
+            activePinStep = 0;
+            collectedPins = {};
+            collectedIslandIds = {};
+            pinGuide.hidden = true;
+            pinFaceBtn.classList.remove('btn-active');
+            viewer.setRegionPickTarget(null);
+            rigRef.setPinningPaused(false);
+            activeRig.setHeadAccessoriesHidden(false);
+            syncUvPreviewVisibility();
+            pushSyncStateImmediate();
+            window.setTimeout(() => {
+              if (activeFaceRig === rigRef && activePinStep === 0) {
+                rigRef.clearPinMarkers();
+              }
+            }, 500);
+            rigRef.triggerTestBlink();
+            setStatus('Face pieces saved for this username.', 'ok');
+          }
+          return;
+        }
+
+        // 2D Canvas Scale mode: exact UV box on drag, flood-fill point on short click
+        if (result.kind === 'click') {
+          if (!result.clickHit?.uv) {
+            setStatus('Clicked point has no UV coordinates.', 'error');
+            return;
+          }
+          const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
+          commit2DPinStep({
+            point: { x: localPt.x, y: localPt.y, z: localPt.z },
+            uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
+          });
+          return;
+        }
+
+        const uvHits = result.boxHits.filter((h) => h.uv !== null);
+        if (uvHits.length === 0) {
+          setStatus('No face surface inside box. Drag across the head.', 'error');
+          return;
+        }
+
+        let minU = Infinity;
+        let maxU = -Infinity;
+        let minV = Infinity;
+        let maxV = -Infinity;
+        let sumX = 0;
+        let sumY = 0;
+        let sumZ = 0;
+
+        for (const h of uvHits) {
+          const u = h.uv!.x;
+          const v = h.uv!.y;
+          if (u < minU) minU = u;
+          if (u > maxU) maxU = u;
+          if (v < minV) minV = v;
+          if (v > maxV) maxV = v;
+          const lp = headMesh.worldToLocal(h.point.clone());
+          sumX += lp.x;
+          sumY += lp.y;
+          sumZ += lp.z;
+        }
+
+        const count = uvHits.length;
+        commit2DPinStep({
+          point: { x: sumX / count, y: sumY / count, z: sumZ / count },
+          uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
+          uvRect: { minU, maxU, minV, maxV },
+        });
+      },
+      PIN_STEP_META[1].color
+    );
   }
 
-  if (activeRig) {
+  function syncRigUI(): void {
+    if (!activeRig) return;
+
+    const parts = activeRig.getParts();
+    const headCount = parts.filter((p) => p.part === 'head').length;
+    const bodyCount = parts.length - headCount;
+    partsSummary.textContent = `${headCount}H · ${bodyCount}B`;
+
+    viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
+
+    partsList.innerHTML = '';
+    for (const part of parts) {
+      const row = document.createElement('div');
+      row.className = 'part-row';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'part-name mono';
+      nameEl.title = `${part.name} (centerY: ${part.centerY})`;
+      nameEl.textContent = part.isOverridden ? `${part.name} *` : part.name;
+
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'part-pill';
+      btn.dataset.part = part.part;
+      btn.textContent = part.part === 'head' ? 'Head' : 'Body';
+      btn.addEventListener('click', () => {
+        if (!activeRig) return;
+        activeRig.togglePart(part.name);
+        syncRigUI();
+        persistCurrentAvatarProfileImmediate();
+        pushSyncStateImmediate();
+      });
+
+      row.append(nameEl, btn);
+      partsList.appendChild(row);
+    }
+  }
+
+  function updateManualLabels(): void {
+    manualYaw = Number.parseFloat(yawSlider.value);
+    manualPitch = Number.parseFloat(pitchSlider.value);
+    manualRoll = Number.parseFloat(rollSlider.value);
+    yawValue.textContent = `${manualYaw}°`;
+    pitchValue.textContent = `${manualPitch}°`;
+    rollValue.textContent = `${manualRoll}°`;
+  }
+
+  function resetHeadRotationUI(): void {
+    yawSlider.value = '0';
+    pitchSlider.value = '0';
+    rollSlider.value = '0';
+    updateManualLabels();
+    activeRig?.resetHeadRotation();
+  }
+
+  function updateTrackingStatusBadge(fps: number, delegate: 'GPU' | 'CPU' | null): void {
+    const camActive = faceTracker.isActive();
+    const micActive = micTracker.isActive();
+    if (camActive) {
+      const dev = delegate ?? '...';
+      const fpsText = fps > 0 ? `${fps} FPS` : '...';
+      trackingStatus.textContent = `${fpsText} · ${dev}`;
+    } else if (micActive) {
+      trackingStatus.textContent = 'Mic';
+    } else {
+      trackingStatus.textContent = 'Idle';
+    }
+  }
+
+  // Apply persisted global app settings on startup
+  setLightingMode(appSettings.lightingPreset, false);
+  setBrightnessValue(appSettings.brightness, false);
+  setBackgroundMode(appSettings.backgroundMode, false);
+  smoothingRatio = appSettings.smoothing;
+  smoothingSlider.value = String(Math.round(smoothingRatio * 100));
+  smoothingValue.textContent = `${Math.round(smoothingRatio * 100)}%`;
+
+  faceTracker.setMirror(appSettings.mirror);
+  mirrorBtn.classList.toggle('active', appSettings.mirror);
+  mirrorBtn.setAttribute('aria-pressed', String(appSettings.mirror));
+  webcamVideo.classList.toggle('mirrored', appSettings.mirror);
+
+  previewEnabled = appSettings.previewEnabled;
+  previewBtn.classList.toggle('active', previewEnabled);
+  previewBtn.setAttribute('aria-pressed', String(previewEnabled));
+
+  micTracker.setThreshold(appSettings.micThreshold);
+  const thrPct = Math.round(appSettings.micThreshold * 100);
+  micThresholdSlider.value = String(thrPct);
+  micThresholdValue.textContent = `${thrPct}%`;
+  micThresholdMark.style.left = `${thrPct}%`;
+
+  micTracker.setGain(appSettings.micBounce);
+  const bouncePct = Math.round(appSettings.micBounce * 100);
+  micBounceSlider.value = String(bouncePct);
+  micBounceValue.textContent = `${bouncePct}%`;
+
+  // Guide always defaults OFF
+  guideEnabled = false;
+  guideToggleBtn.classList.remove('active');
+  guideToggleBtn.setAttribute('aria-pressed', 'false');
+  viewer.setNeckGuideEnabled(false);
+
+  if (appSettings.lastUsername) {
+    usernameInput.value = appSettings.lastUsername;
+  }
+  renderRecentChips();
+
+  viewer.setOnCameraChange((_pose, fromUser) => {
+    if (fromUser) {
+      syncCameraPresetButtons(null);
+      scheduleSaveAvatarProfile(200);
+      scheduleSyncState(60);
+    }
+  });
+
+  viewer.setFrameCallback((dt) => {
+    const previewVisible = isPreviewVisibleNow();
+    const faceState = faceTracker.isActive()
+      ? faceTracker.processFrame(previewVisible)
+      : null;
+
+    const micReading = micTracker.update(dt);
+    if (micReading.active) {
+      micMeterFill.style.width = `${Math.round(micReading.rawLevel * 100)}%`;
+      micMeterFill.dataset.speaking = micReading.speaking > 0.02 ? 'true' : 'false';
+    } else {
+      micMeterFill.style.width = '0%';
+      micMeterFill.dataset.speaking = 'false';
+    }
+
+    const nowMs = performance.now();
+    if (nowMs - lastStatusUpdateMs >= 450) {
+      lastStatusUpdateMs = nowMs;
+      updateTrackingStatusBadge(faceState?.fps ?? 0, faceState?.delegate ?? null);
+    }
+
     const pinning = activePinStep > 0;
     const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : manualYaw;
     const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : manualPitch;
     const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
+    const effSmoothing = pinning ? 0.2 : smoothingRatio;
+    const effSpeaking = pinning ? 0 : micReading.speaking;
+    const effIdle = !pinning;
 
-    activeRig.update(dt, {
-      targetYawDeg,
-      targetPitchDeg,
-      targetRollDeg,
-      smoothing: pinning ? 0.2 : smoothingRatio,
-      speakingLevel: pinning ? 0 : micReading.speaking,
-      idleEnabled: !pinning,
-    });
-  }
+    if (activeRig) {
+      activeRig.update(dt, {
+        targetYawDeg,
+        targetPitchDeg,
+        targetRollDeg,
+        smoothing: effSmoothing,
+        speakingLevel: effSpeaking,
+        idleEnabled: effIdle,
+      });
+    }
 
-  if (activeFaceRig) {
-    activeFaceRig.update(
-      dt,
-      {
-        webcamActive: faceTracker.isActive(),
-        mirror: faceTracker.isMirror(),
-        blendshapes: faceState?.blendshapes ?? {},
-        micSpeaking: micReading.speaking,
-        micVoice: micReading.voiceLevel,
-      },
-      viewer.getRenderer()
-    );
-  }
-});
-
-form.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  if (isLoading) return;
-
-  const username = usernameInput.value.trim();
-  if (!username) {
-    setStatus('Please enter a Roblox username.', 'error');
-    usernameInput.focus();
-    return;
-  }
-
-  isLoading = true;
-  loadBtn.disabled = true;
-  loadBtn.textContent = '...';
-  setStatus(`Looking up @${username.replace(/^@/, '')}...`, 'loading');
-
-  try {
-    const payload = await fetchRobloxAvatar3D(username, (msg) => {
-      setStatus(msg, 'loading');
-    });
-
-    setStatus('Building 3D scene...', 'loading');
-    const result = await loadAvatarFromPayload(payload);
-
-    cancelPinFace();
     if (activeFaceRig) {
-      activeFaceRig.dispose();
-      activeFaceRig = null;
-    }
-
-    viewer.setAvatar(result.root);
-    activeRig = result.rig;
-    activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
-
-    const headAnchor = result.rig.getHeadSurfaceAnchor();
-    if (headAnchor.headMesh) {
-      const faceRig = new ProceduralFaceRig(
-        headAnchor.headMesh,
-        result.user.name,
-        (anchors) => updateFaceSourcePill(anchors.source)
+      activeFaceRig.update(
+        dt,
+        {
+          webcamActive: faceTracker.isActive(),
+          mirror: faceTracker.isMirror(),
+          blendshapes: faceState?.blendshapes ?? {},
+          micSpeaking: micReading.speaking,
+          micVoice: micReading.voiceLevel,
+        },
+        viewer.getRenderer()
       );
-      faceRig.setEnabled(faceRigEnabled);
-      faceRig.setPreviewCanvas(faceUvPreviewCanvas);
-      faceRig.setShowBoxes(showFaceBoxes);
-      const rigMode = faceRig.getMode();
-      faceModeLabel.textContent =
-        rigMode === '3d-islands' ? '3D Island Scale' : '2D Canvas Scale';
-      const settings = faceRig.getSettings();
-      faceIntensitySlider.value = settings.intensity.toFixed(2);
-      faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
-      mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
-      mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
-      blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
-      blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
-      activeFaceRig = faceRig;
-      syncUvPreviewVisibility();
-      const initialAnchors = faceRig.getAnchors();
-      updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
-      faceSection.hidden = false;
-    } else {
-      faceSection.hidden = true;
     }
 
-    setPickMode(false);
-    neckSlider.value = '0.72';
-    neckValue.textContent = '72%';
-    resetHeadRotationUI();
-    syncRigUI();
-    syncManualTestState();
+    if (activeRig) {
+      const anim = activeFaceRig?.getAnimationState() ?? {
+        blinkL: 0,
+        blinkR: 0,
+        mouthOpen: 0,
+      };
+      controlSync.sendFrame({
+        yaw: targetYawDeg,
+        pitch: targetPitchDeg,
+        roll: targetRollDeg,
+        smoothing: effSmoothing,
+        speaking: effSpeaking,
+        idleEnabled: effIdle,
+        blinkL: anim.blinkL,
+        blinkR: anim.blinkR,
+        mouthOpen: anim.mouthOpen,
+      });
+    }
+  });
 
-    rigSection.hidden = false;
+  async function loadAvatarByUsername(rawUsername: string): Promise<void> {
+    if (isLoading) return;
+    const username = rawUsername.trim();
+    if (!username) {
+      setStatus('Please enter a Roblox username.', 'error');
+      usernameInput.focus();
+      return;
+    }
 
-    infoDisplayName.textContent = result.user.displayName;
-    infoUsername.textContent = `@${result.user.name}`;
-    infoType.textContent = result.avatarType;
-    infoGroups.textContent = String(result.groups.length);
-    avatarInfo.hidden = false;
+    isLoading = true;
+    loadBtn.disabled = true;
+    loadBtn.textContent = '...';
+    setStatus(`Looking up @${username.replace(/^@/, '')}...`, 'loading');
 
-    setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to load avatar.';
-    setStatus(message, 'error');
-  } finally {
-    isLoading = false;
-    loadBtn.disabled = false;
-    loadBtn.textContent = 'Load';
+    try {
+      const payload = await fetchRobloxAvatar3D(username, (msg) => {
+        setStatus(msg, 'loading');
+      });
+
+      setStatus('Building 3D scene...', 'loading');
+      const result = await loadAvatarFromPayload(payload);
+
+      cancelPinFace();
+      if (activeFaceRig) {
+        activeFaceRig.dispose();
+        activeFaceRig = null;
+      }
+
+      const profile = loadAvatarProfile(result.user.name);
+      const initialCamera =
+        profile?.cameraPose ?? profile?.cameraPreset ?? 'bust';
+
+      viewer.setAvatar(result.root, initialCamera);
+      syncCameraPresetButtons(profile ? profile.cameraPreset : 'bust');
+
+      activeRig = result.rig;
+      activeUsername = result.user.name;
+      activeGuideRadius = Math.max(result.avatarWidth * 0.38, 0.75);
+
+      // Restore per-avatar segmentation & overrides
+      const neckRatio = profile?.neckRatio ?? 0.72;
+      activeRig.setNeckRatio(neckRatio);
+      if (profile?.partOverrides) {
+        activeRig.setOverrides(profile.partOverrides);
+      }
+      neckSlider.value = neckRatio.toFixed(2);
+      neckValue.textContent = `${Math.round(neckRatio * 100)}%`;
+
+      const initialFaceEnabled = profile?.faceRigEnabled ?? true;
+      syncFaceModeButtons(initialFaceEnabled);
+
+      const headAnchor = result.rig.getHeadSurfaceAnchor();
+      if (headAnchor.headMesh) {
+        const faceRig = new ProceduralFaceRig(
+          headAnchor.headMesh,
+          result.user.name,
+          (anchors) => updateFaceSourcePill(anchors.source)
+        );
+        faceRig.setEnabled(initialFaceEnabled);
+        faceRig.setPreviewCanvas(faceUvPreviewCanvas);
+        faceRig.setShowBoxes(showFaceBoxes);
+        const rigMode = faceRig.getMode();
+        faceModeLabel.textContent =
+          rigMode === '3d-islands' ? '3D Island Scale' : '2D Canvas Scale';
+        const settings = faceRig.getSettings();
+        faceIntensitySlider.value = settings.intensity.toFixed(2);
+        faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
+        mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
+        mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
+        blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
+        blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
+        activeFaceRig = faceRig;
+        syncUvPreviewVisibility();
+        const initialAnchors = faceRig.getAnchors();
+        updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
+        faceSection.hidden = false;
+      } else {
+        faceSection.hidden = true;
+      }
+
+      setPickMode(false);
+      resetHeadRotationUI();
+      syncRigUI();
+      syncManualTestState();
+
+      rigSection.hidden = false;
+
+      infoDisplayName.textContent = result.user.displayName;
+      infoUsername.textContent = `@${result.user.name}`;
+      infoType.textContent = result.avatarType;
+      infoGroups.textContent = String(result.groups.length);
+      avatarInfo.hidden = false;
+
+      usernameInput.value = result.user.name;
+      pushRecentUsername(appSettings, result.user.name);
+      renderRecentChips();
+      persistCurrentAvatarProfileImmediate();
+      pushSyncStateImmediate();
+
+      setStatus(`Loaded ${result.user.name} successfully.`, 'ok');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to load avatar.';
+      setStatus(message, 'error');
+    } finally {
+      isLoading = false;
+      loadBtn.disabled = false;
+      loadBtn.textContent = 'Load';
+    }
   }
-});
 
-webcamBtn.addEventListener('click', async () => {
-  if (isStartingWebcam) return;
+  form.addEventListener('submit', (event) => {
+    event.preventDefault();
+    void loadAvatarByUsername(usernameInput.value);
+  });
 
-  if (faceTracker.isActive()) {
-    faceTracker.stop();
-    webcamBtn.textContent = 'Start Webcam';
-    webcamBtn.classList.remove('btn-active');
-    calibrateBtn.disabled = true;
+  webcamBtn.addEventListener('click', async () => {
+    if (isStartingWebcam) return;
+
+    if (faceTracker.isActive()) {
+      faceTracker.stop();
+      webcamBtn.textContent = 'Start Webcam';
+      webcamBtn.classList.remove('btn-active');
+      calibrateBtn.disabled = true;
+      syncPreviewVisibility();
+      syncManualTestState();
+      updateTrackingStatusBadge(0, null);
+      return;
+    }
+
+    isStartingWebcam = true;
+    webcamBtn.disabled = true;
+    webcamBtn.textContent = 'Starting...';
+    try {
+      await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
+        setStatus(msg, 'loading');
+      });
+      webcamBtn.textContent = 'Stop Webcam';
+      webcamBtn.classList.add('btn-active');
+      calibrateBtn.disabled = false;
+      syncPreviewVisibility();
+      syncManualTestState();
+      updateTrackingStatusBadge(0, faceTracker.getState().delegate);
+      setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to start webcam.';
+      setStatus(message, 'error');
+      webcamBtn.textContent = 'Start Webcam';
+      webcamBtn.classList.remove('btn-active');
+      calibrateBtn.disabled = true;
+    } finally {
+      isStartingWebcam = false;
+      webcamBtn.disabled = false;
+    }
+  });
+
+  calibrateBtn.addEventListener('click', () => {
+    faceTracker.calibrate();
+    setStatus('Neutral head pose calibrated.', 'ok');
+  });
+
+  mirrorBtn.addEventListener('click', () => {
+    const next = !faceTracker.isMirror();
+    faceTracker.setMirror(next);
+    mirrorBtn.classList.toggle('active', next);
+    mirrorBtn.setAttribute('aria-pressed', String(next));
+    webcamVideo.classList.toggle('mirrored', next);
+    appSettings.mirror = next;
+    saveAppSettings(appSettings);
+  });
+
+  function setPreviewEnabled(enabled: boolean): void {
+    previewEnabled = enabled;
+    previewBtn.classList.toggle('active', enabled);
+    previewBtn.setAttribute('aria-pressed', String(enabled));
     syncPreviewVisibility();
-    syncManualTestState();
-    updateTrackingStatusBadge(0, null);
-    return;
+    appSettings.previewEnabled = enabled;
+    saveAppSettings(appSettings);
   }
 
-  isStartingWebcam = true;
-  webcamBtn.disabled = true;
-  webcamBtn.textContent = 'Starting...';
-  try {
-    await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
-      setStatus(msg, 'loading');
+  previewBtn.addEventListener('click', () => setPreviewEnabled(!previewEnabled));
+  previewCloseBtn.addEventListener('click', () => setPreviewEnabled(false));
+
+  smoothingSlider.addEventListener('input', () => {
+    const pct = Number.parseFloat(smoothingSlider.value);
+    smoothingRatio = pct / 100;
+    smoothingValue.textContent = `${pct}%`;
+    appSettings.smoothing = smoothingRatio;
+    saveAppSettings(appSettings);
+  });
+
+  micBtn.addEventListener('click', async () => {
+    if (micTracker.isActive()) {
+      micTracker.stop();
+      micBtn.textContent = 'Start Mic';
+      micBtn.classList.remove('btn-active');
+      updateTrackingStatusBadge(
+        faceTracker.getState().fps,
+        faceTracker.getState().delegate
+      );
+      return;
+    }
+
+    micBtn.disabled = true;
+    micBtn.textContent = 'Starting...';
+    try {
+      await micTracker.start();
+      micBtn.textContent = 'Stop Mic';
+      micBtn.classList.add('btn-active');
+      updateTrackingStatusBadge(
+        faceTracker.getState().fps,
+        faceTracker.getState().delegate
+      );
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Failed to start microphone.';
+      setStatus(message, 'error');
+      micBtn.textContent = 'Start Mic';
+      micBtn.classList.remove('btn-active');
+    } finally {
+      micBtn.disabled = false;
+    }
+  });
+
+  micThresholdSlider.addEventListener('input', () => {
+    const pct = Number.parseFloat(micThresholdSlider.value);
+    const val = pct / 100;
+    micTracker.setThreshold(val);
+    micThresholdValue.textContent = `${pct}%`;
+    micThresholdMark.style.left = `${pct}%`;
+    appSettings.micThreshold = val;
+    saveAppSettings(appSettings);
+  });
+
+  micBounceSlider.addEventListener('input', () => {
+    const pct = Number.parseFloat(micBounceSlider.value);
+    const val = pct / 100;
+    micTracker.setGain(val);
+    micBounceValue.textContent = `${pct}%`;
+    appSettings.micBounce = val;
+    saveAppSettings(appSettings);
+  });
+
+  for (const btn of faceModeButtons) {
+    btn.addEventListener('click', () => {
+      const enabled = btn.dataset.faceMode === 'on';
+      syncFaceModeButtons(enabled);
+      activeFaceRig?.setEnabled(enabled);
+      persistCurrentAvatarProfileImmediate();
+      pushSyncStateImmediate();
     });
-    webcamBtn.textContent = 'Stop Webcam';
-    webcamBtn.classList.add('btn-active');
-    calibrateBtn.disabled = false;
-    syncPreviewVisibility();
-    syncManualTestState();
-    updateTrackingStatusBadge(0, faceTracker.getState().delegate);
-    setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to start webcam.';
-    setStatus(message, 'error');
-    webcamBtn.textContent = 'Start Webcam';
-    webcamBtn.classList.remove('btn-active');
-    calibrateBtn.disabled = true;
-  } finally {
-    isStartingWebcam = false;
-    webcamBtn.disabled = false;
-  }
-});
-
-calibrateBtn.addEventListener('click', () => {
-  faceTracker.calibrate();
-  setStatus('Neutral head pose calibrated.', 'ok');
-});
-
-mirrorBtn.addEventListener('click', () => {
-  const next = !faceTracker.isMirror();
-  faceTracker.setMirror(next);
-  mirrorBtn.classList.toggle('active', next);
-  mirrorBtn.setAttribute('aria-pressed', String(next));
-  webcamVideo.classList.toggle('mirrored', next);
-});
-
-function setPreviewEnabled(enabled: boolean): void {
-  previewEnabled = enabled;
-  previewBtn.classList.toggle('active', enabled);
-  previewBtn.setAttribute('aria-pressed', String(enabled));
-  syncPreviewVisibility();
-}
-
-previewBtn.addEventListener('click', () => setPreviewEnabled(!previewEnabled));
-previewCloseBtn.addEventListener('click', () => setPreviewEnabled(false));
-
-smoothingSlider.addEventListener('input', () => {
-  const pct = Number.parseFloat(smoothingSlider.value);
-  smoothingRatio = pct / 100;
-  smoothingValue.textContent = `${pct}%`;
-});
-
-micBtn.addEventListener('click', async () => {
-  if (micTracker.isActive()) {
-    micTracker.stop();
-    micBtn.textContent = 'Start Mic';
-    micBtn.classList.remove('btn-active');
-    updateTrackingStatusBadge(
-      faceTracker.getState().fps,
-      faceTracker.getState().delegate
-    );
-    return;
   }
 
-  micBtn.disabled = true;
-  micBtn.textContent = 'Starting...';
-  try {
-    await micTracker.start();
-    micBtn.textContent = 'Stop Mic';
-    micBtn.classList.add('btn-active');
-    updateTrackingStatusBadge(
-      faceTracker.getState().fps,
-      faceTracker.getState().delegate
-    );
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'Failed to start microphone.';
-    setStatus(message, 'error');
-    micBtn.textContent = 'Start Mic';
-    micBtn.classList.remove('btn-active');
-  } finally {
-    micBtn.disabled = false;
-  }
-});
+  pinFaceBtn.addEventListener('click', startPinFace);
+  pinCancelBtn.addEventListener('click', cancelPinFace);
 
-micThresholdSlider.addEventListener('input', () => {
-  const pct = Number.parseFloat(micThresholdSlider.value);
-  micTracker.setThreshold(pct / 100);
-  micThresholdValue.textContent = `${pct}%`;
-  micThresholdMark.style.left = `${pct}%`;
-});
-
-micBounceSlider.addEventListener('input', () => {
-  const pct = Number.parseFloat(micBounceSlider.value);
-  micTracker.setGain(pct / 100);
-  micBounceValue.textContent = `${pct}%`;
-});
-
-for (const btn of faceModeButtons) {
-  btn.addEventListener('click', () => {
-    const mode = btn.dataset.faceMode;
-    faceRigEnabled = mode === 'on';
-    for (const b of faceModeButtons) {
-      b.classList.toggle('active', b.dataset.faceMode === mode);
-    }
-    activeFaceRig?.setEnabled(faceRigEnabled);
+  showBoxesBtn.addEventListener('click', () => {
+    showFaceBoxes = !showFaceBoxes;
+    showBoxesBtn.classList.toggle('active', showFaceBoxes);
+    showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
+    syncUvPreviewVisibility();
+    activeFaceRig?.setShowBoxes(showFaceBoxes);
   });
-}
 
-pinFaceBtn.addEventListener('click', startPinFace);
-pinCancelBtn.addEventListener('click', cancelPinFace);
+  function previewEventToCanvasCoords(event: PointerEvent): { x: number; y: number } {
+    const rect = faceUvPreviewCanvas.getBoundingClientRect();
+    return {
+      x: ((event.clientX - rect.left) / Math.max(rect.width, 1)) * faceUvPreviewCanvas.width,
+      y: ((event.clientY - rect.top) / Math.max(rect.height, 1)) * faceUvPreviewCanvas.height,
+    };
+  }
 
-showBoxesBtn.addEventListener('click', () => {
-  showFaceBoxes = !showFaceBoxes;
-  showBoxesBtn.classList.toggle('active', showFaceBoxes);
-  showBoxesBtn.setAttribute('aria-pressed', String(showFaceBoxes));
-  syncUvPreviewVisibility();
-  activeFaceRig?.setShowBoxes(showFaceBoxes);
-});
+  faceUvPreviewCanvas.addEventListener('pointerdown', (event) => {
+    if (
+      event.button !== 0 ||
+      activePinStep === 0 ||
+      activeFaceRig?.getMode() !== '2d-canvas'
+    ) {
+      return;
+    }
+    event.preventDefault();
+    isDraggingUvPreview = true;
+    uvPreviewDragStart = previewEventToCanvasCoords(event);
+    try {
+      faceUvPreviewCanvas.setPointerCapture(event.pointerId);
+    } catch {
+      // Ignore if capture unsupported
+    }
+  });
 
-function previewEventToCanvasCoords(event: PointerEvent): { x: number; y: number } {
-  const rect = faceUvPreviewCanvas.getBoundingClientRect();
-  return {
-    x: ((event.clientX - rect.left) / Math.max(rect.width, 1)) * faceUvPreviewCanvas.width,
-    y: ((event.clientY - rect.top) / Math.max(rect.height, 1)) * faceUvPreviewCanvas.height,
+  faceUvPreviewCanvas.addEventListener('pointermove', (event) => {
+    if (
+      !isDraggingUvPreview ||
+      activePinStep === 0 ||
+      activeFaceRig?.getMode() !== '2d-canvas'
+    ) {
+      return;
+    }
+    const cur = previewEventToCanvasCoords(event);
+    const meta = PIN_STEP_META[activePinStep];
+    activeFaceRig.renderPreviewSnapshot(collectedPins, {
+      x0: uvPreviewDragStart.x,
+      y0: uvPreviewDragStart.y,
+      x1: cur.x,
+      y1: cur.y,
+      color: meta.color,
+    });
+  });
+
+  faceUvPreviewCanvas.addEventListener('pointerup', (event) => {
+    if (event.button !== 0 || !isDraggingUvPreview) return;
+    isDraggingUvPreview = false;
+    try {
+      if (faceUvPreviewCanvas.hasPointerCapture(event.pointerId)) {
+        faceUvPreviewCanvas.releasePointerCapture(event.pointerId);
+      }
+    } catch {
+      // Ignore release errors
+    }
+    if (activePinStep === 0 || activeFaceRig?.getMode() !== '2d-canvas') return;
+
+    const cur = previewEventToCanvasCoords(event);
+    const isBox =
+      Math.hypot(cur.x - uvPreviewDragStart.x, cur.y - uvPreviewDragStart.y) >= 4;
+    const pin = activeFaceRig.previewDragToPin(
+      uvPreviewDragStart.x,
+      uvPreviewDragStart.y,
+      cur.x,
+      cur.y,
+      isBox
+    );
+    if (!pin) {
+      setStatus('Face texture is still loading. Try again in a moment.', 'error');
+      return;
+    }
+    commit2DPinStep(pin);
+  });
+
+  faceUvPreviewCanvas.addEventListener('pointercancel', () => {
+    if (!isDraggingUvPreview) return;
+    isDraggingUvPreview = false;
+    if (activeFaceRig?.getMode() === '2d-canvas' && activePinStep > 0) {
+      activeFaceRig.renderPreviewSnapshot(collectedPins);
+    }
+  });
+
+  faceIntensitySlider.addEventListener('input', () => {
+    const val = Number.parseFloat(faceIntensitySlider.value);
+    faceIntensityValue.textContent = `${Math.round(val * 100)}%`;
+    activeFaceRig?.setIntensity(val);
+    scheduleSyncState(80);
+  });
+
+  mouthNarrowSlider.addEventListener('input', () => {
+    const val = Number.parseFloat(mouthNarrowSlider.value);
+    mouthNarrowValue.textContent = `${Math.round(val * 100)}%`;
+    activeFaceRig?.setRestNarrow(val);
+    scheduleSyncState(80);
+  });
+
+  blinkMinSlider.addEventListener('input', () => {
+    const val = Number.parseFloat(blinkMinSlider.value);
+    blinkMinValue.textContent = `${Math.round(val * 100)}%`;
+    activeFaceRig?.setBlinkMinScale(val);
+    scheduleSyncState(80);
+  });
+
+  faceTestBlinkBtn.addEventListener('pointerdown', () => {
+    activeFaceRig?.setTestBlinkHold(true);
+  });
+  faceTestBlinkBtn.addEventListener('pointerup', () => {
+    activeFaceRig?.setTestBlinkHold(false);
+  });
+  faceTestBlinkBtn.addEventListener('pointerleave', () => {
+    activeFaceRig?.setTestBlinkHold(false);
+  });
+  faceTestBlinkBtn.addEventListener('pointercancel', () => {
+    activeFaceRig?.setTestBlinkHold(false);
+  });
+  faceTestBlinkBtn.addEventListener('click', () => {
+    activeFaceRig?.triggerTestBlink();
+  });
+
+  faceTestTalkBtn.addEventListener('click', () => {
+    activeFaceRig?.triggerTestTalk();
+  });
+
+  guideToggleBtn.addEventListener('click', () => {
+    guideEnabled = !guideEnabled;
+    guideToggleBtn.classList.toggle('active', guideEnabled);
+    guideToggleBtn.setAttribute('aria-pressed', String(guideEnabled));
+    viewer.setNeckGuideEnabled(guideEnabled);
+  });
+
+  const restoreGuideVisibility = (): void => {
+    viewer.setNeckGuideEnabled(guideEnabled);
   };
-}
-
-faceUvPreviewCanvas.addEventListener('pointerdown', (event) => {
-  if (
-    event.button !== 0 ||
-    activePinStep === 0 ||
-    activeFaceRig?.getMode() !== '2d-canvas'
-  ) {
-    return;
-  }
-  event.preventDefault();
-  isDraggingUvPreview = true;
-  uvPreviewDragStart = previewEventToCanvasCoords(event);
-  try {
-    faceUvPreviewCanvas.setPointerCapture(event.pointerId);
-  } catch {
-    // Ignore if capture unsupported
-  }
-});
-
-faceUvPreviewCanvas.addEventListener('pointermove', (event) => {
-  if (
-    !isDraggingUvPreview ||
-    activePinStep === 0 ||
-    activeFaceRig?.getMode() !== '2d-canvas'
-  ) {
-    return;
-  }
-  const cur = previewEventToCanvasCoords(event);
-  const meta = PIN_STEP_META[activePinStep];
-  activeFaceRig.renderPreviewSnapshot(collectedPins, {
-    x0: uvPreviewDragStart.x,
-    y0: uvPreviewDragStart.y,
-    x1: cur.x,
-    y1: cur.y,
-    color: meta.color,
+  neckSlider.addEventListener('pointerdown', () => {
+    viewer.setNeckGuideEnabled(true);
   });
-});
+  neckSlider.addEventListener('pointerup', restoreGuideVisibility);
+  neckSlider.addEventListener('pointercancel', restoreGuideVisibility);
+  neckSlider.addEventListener('change', restoreGuideVisibility);
+  neckSlider.addEventListener('blur', restoreGuideVisibility);
 
-faceUvPreviewCanvas.addEventListener('pointerup', (event) => {
-  if (event.button !== 0 || !isDraggingUvPreview) return;
-  isDraggingUvPreview = false;
-  try {
-    if (faceUvPreviewCanvas.hasPointerCapture(event.pointerId)) {
-      faceUvPreviewCanvas.releasePointerCapture(event.pointerId);
-    }
-  } catch {
-    // Ignore release errors
+  neckSlider.addEventListener('input', () => {
+    const ratio = Number.parseFloat(neckSlider.value);
+    neckValue.textContent = `${Math.round(ratio * 100)}%`;
+    if (!activeRig) return;
+    activeRig.setNeckRatio(ratio);
+    syncRigUI();
+    scheduleSaveAvatarProfile(150);
+    scheduleSyncState(80);
+  });
+
+  pickModeBtn.addEventListener('click', () => {
+    setPickMode(!pickModeEnabled);
+  });
+
+  resetPartsBtn.addEventListener('click', () => {
+    if (!activeRig) return;
+    activeRig.resetOverrides();
+    syncRigUI();
+    persistCurrentAvatarProfileImmediate();
+    pushSyncStateImmediate();
+  });
+
+  yawSlider.addEventListener('input', updateManualLabels);
+  pitchSlider.addEventListener('input', updateManualLabels);
+  rollSlider.addEventListener('input', updateManualLabels);
+  resetHeadBtn.addEventListener('click', resetHeadRotationUI);
+
+  for (const btn of lightButtons) {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.lightPreset as LightingPreset | undefined;
+      if (!preset) return;
+      setLightingMode(preset, true);
+    });
   }
-  if (activePinStep === 0 || activeFaceRig?.getMode() !== '2d-canvas') return;
 
-  const cur = previewEventToCanvasCoords(event);
-  const isBox =
-    Math.hypot(cur.x - uvPreviewDragStart.x, cur.y - uvPreviewDragStart.y) >= 4;
-  const pin = activeFaceRig.previewDragToPin(
-    uvPreviewDragStart.x,
-    uvPreviewDragStart.y,
-    cur.x,
-    cur.y,
-    isBox
-  );
-  if (!pin) {
-    setStatus('Face texture is still loading. Try again in a moment.', 'error');
-    return;
+  brightnessSlider.addEventListener('input', () => {
+    const value = Number.parseFloat(brightnessSlider.value);
+    setBrightnessValue(value, true);
+  });
+
+  for (const btn of bgButtons) {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.bgMode as BackgroundMode | undefined;
+      if (mode) setBackgroundMode(mode, true);
+    });
   }
-  commit2DPinStep(pin);
-});
 
-faceUvPreviewCanvas.addEventListener('pointercancel', () => {
-  if (!isDraggingUvPreview) return;
-  isDraggingUvPreview = false;
-  if (activeFaceRig?.getMode() === '2d-canvas' && activePinStep > 0) {
-    activeFaceRig.renderPreviewSnapshot(collectedPins);
-  }
-});
+  copyObsUrlBtn.addEventListener('click', () => {
+    const overlayUrl = `${window.location.origin}/?overlay=1`;
+    const showCopied = () => {
+      copyObsUrlBtn.textContent = 'Copied!';
+      if (copyFeedbackTimer !== null) window.clearTimeout(copyFeedbackTimer);
+      copyFeedbackTimer = window.setTimeout(() => {
+        copyObsUrlBtn.textContent = 'Copy OBS URL';
+        copyFeedbackTimer = null;
+      }, 1500);
+    };
 
-faceIntensitySlider.addEventListener('input', () => {
-  const val = Number.parseFloat(faceIntensitySlider.value);
-  faceIntensityValue.textContent = `${Math.round(val * 100)}%`;
-  activeFaceRig?.setIntensity(val);
-});
-
-mouthNarrowSlider.addEventListener('input', () => {
-  const val = Number.parseFloat(mouthNarrowSlider.value);
-  mouthNarrowValue.textContent = `${Math.round(val * 100)}%`;
-  activeFaceRig?.setRestNarrow(val);
-});
-
-blinkMinSlider.addEventListener('input', () => {
-  const val = Number.parseFloat(blinkMinSlider.value);
-  blinkMinValue.textContent = `${Math.round(val * 100)}%`;
-  activeFaceRig?.setBlinkMinScale(val);
-});
-
-faceTestBlinkBtn.addEventListener('pointerdown', () => {
-  activeFaceRig?.setTestBlinkHold(true);
-});
-faceTestBlinkBtn.addEventListener('pointerup', () => {
-  activeFaceRig?.setTestBlinkHold(false);
-});
-faceTestBlinkBtn.addEventListener('pointerleave', () => {
-  activeFaceRig?.setTestBlinkHold(false);
-});
-faceTestBlinkBtn.addEventListener('pointercancel', () => {
-  activeFaceRig?.setTestBlinkHold(false);
-});
-faceTestBlinkBtn.addEventListener('click', () => {
-  activeFaceRig?.triggerTestBlink();
-});
-
-faceTestTalkBtn.addEventListener('click', () => {
-  activeFaceRig?.triggerTestTalk();
-});
-
-guideToggleBtn.addEventListener('click', () => {
-  guideEnabled = !guideEnabled;
-  guideToggleBtn.classList.toggle('active', guideEnabled);
-  guideToggleBtn.setAttribute('aria-pressed', String(guideEnabled));
-  viewer.setNeckGuideEnabled(guideEnabled);
-});
-
-neckSlider.addEventListener('input', () => {
-  const ratio = Number.parseFloat(neckSlider.value);
-  neckValue.textContent = `${Math.round(ratio * 100)}%`;
-  if (!activeRig) return;
-  activeRig.setNeckRatio(ratio);
-  syncRigUI();
-});
-
-pickModeBtn.addEventListener('click', () => {
-  setPickMode(!pickModeEnabled);
-});
-
-resetPartsBtn.addEventListener('click', () => {
-  if (!activeRig) return;
-  activeRig.resetOverrides();
-  syncRigUI();
-});
-
-yawSlider.addEventListener('input', updateManualLabels);
-pitchSlider.addEventListener('input', updateManualLabels);
-rollSlider.addEventListener('input', updateManualLabels);
-resetHeadBtn.addEventListener('click', resetHeadRotationUI);
-
-for (const btn of lightButtons) {
-  btn.addEventListener('click', () => {
-    const preset = btn.dataset.lightPreset as LightingPreset | undefined;
-    if (!preset) return;
-    viewer.setLightingPreset(preset);
-    for (const b of lightButtons) {
-      b.classList.toggle('active', b.dataset.lightPreset === preset);
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(overlayUrl).then(showCopied).catch(() => {
+        window.prompt('Copy this OBS Browser Source URL:', overlayUrl);
+      });
+    } else {
+      window.prompt('Copy this OBS Browser Source URL:', overlayUrl);
     }
   });
-}
 
-brightnessSlider.addEventListener('input', () => {
-  const value = Number.parseFloat(brightnessSlider.value);
-  viewer.setBrightness(value);
-  brightnessValue.textContent = `${Math.round(value * 100)}%`;
-});
+  for (const btn of cameraPresetButtons) {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.cameraPreset as CameraPreset | undefined;
+      if (!preset) return;
+      viewer.setCameraPreset(preset);
+      syncCameraPresetButtons(preset);
+      persistCurrentAvatarProfileImmediate();
+      pushSyncStateImmediate();
+    });
+  }
 
-for (const btn of bgButtons) {
-  btn.addEventListener('click', () => {
-    const mode = btn.dataset.bgMode as BackgroundMode | undefined;
-    if (mode) setBackgroundMode(mode);
+  hidePanelBtn.addEventListener('click', () => setPanelVisible(false));
+  showPanelBtn.addEventListener('click', () => setPanelVisible(true));
+
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && activePinStep > 0) {
+      cancelPinFace();
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+    ) {
+      return;
+    }
+    if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      setPanelVisible(panel.hidden);
+    }
   });
-}
 
-resetCameraBtn.addEventListener('click', () => {
-  viewer.resetCamera();
-});
-
-hidePanelBtn.addEventListener('click', () => setPanelVisible(false));
-showPanelBtn.addEventListener('click', () => setPanelVisible(true));
-
-window.addEventListener('keydown', (event) => {
-  if (event.key === 'Escape' && activePinStep > 0) {
+  window.addEventListener('beforeunload', () => {
     cancelPinFace();
-    return;
-  }
-  const target = event.target as HTMLElement | null;
-  if (
-    target &&
-    (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-  ) {
-    return;
-  }
-  if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-    setPanelVisible(panel.hidden);
-  }
-});
+    controlSync.dispose();
+    activeFaceRig?.dispose();
+    faceTracker.stop();
+    micTracker.stop();
+    viewer.dispose();
+  });
 
-window.addEventListener('beforeunload', () => {
-  cancelPinFace();
-  activeFaceRig?.dispose();
-  faceTracker.stop();
-  micTracker.stop();
-  viewer.dispose();
-});
+  // Auto-load the last used avatar on startup
+  if (appSettings.lastUsername) {
+    void loadAvatarByUsername(appSettings.lastUsername);
+  }
+}
+
+if (isOverlayMode) {
+  runOverlayMode();
+} else {
+  runControlMode();
+}

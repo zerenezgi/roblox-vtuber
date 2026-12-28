@@ -86,8 +86,53 @@ body,
 .preview-card[hidden],
 .subtle-note[hidden],
 .pin-guide[hidden],
-.uv-preview-wrap[hidden] {
+.uv-preview-wrap[hidden],
+.recent-chips[hidden],
+.marquee-box[hidden] {
   display: none;
+}
+
+/* 100% transparent OBS Browser Source overlay mode */
+body.overlay-mode,
+body.overlay-mode #app,
+body.overlay-mode .viewport,
+body.overlay-mode .viewport[data-bg='transparent'] {
+  background: transparent !important;
+  background-image: none !important;
+}
+
+.recent-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.recent-chip {
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: #14151b;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.recent-chip:hover {
+  color: var(--text);
+  background: var(--surface-hover);
+}
+
+.recent-chip.active {
+  color: #dbeafe;
+  border-color: rgba(59, 130, 246, 0.55);
+  background: rgba(59, 130, 246, 0.16);
+}
+
+.summary-pill.connected {
+  color: var(--ok);
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.12);
 }
 
 .panel-header {
@@ -292,6 +337,10 @@ body,
 
 .segmented-2 {
   grid-template-columns: repeat(2, 1fr);
+}
+
+.segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
 }
 
 .section-head {
