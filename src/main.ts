@@ -264,7 +264,7 @@ function runControlMode(): void {
       <span class="help-q">?</span>
       <span>How to Use</span>
     </button>
-    <button id="about-trigger" class="about-trigger" type="button" aria-label="About Roblox VTuber by elysion">
+    <button id="about-trigger" class="about-trigger" type="button" aria-label="About Roblox VTuber Studio by elysion">
       by elysion
     </button>
   </div>
@@ -273,7 +273,7 @@ function runControlMode(): void {
     <div class="modal-card">
       <div class="modal-header">
         <div>
-          <h2 id="about-title" class="modal-title">Roblox VTuber</h2>
+          <h2 id="about-title" class="modal-title">Roblox VTuber Studio</h2>
           <p class="modal-subtitle">100% Free &amp; Open Source. Made by Zeren (elysion).</p>
         </div>
         <button id="about-close-btn" class="modal-close-btn" type="button" aria-label="Close">×</button>
@@ -297,7 +297,7 @@ function runControlMode(): void {
       </div>
 
       <div class="social-grid">
-        <a class="social-card" href="https://github.com/zerenezgi/roblox-vtuber" target="_blank" rel="noopener noreferrer">
+        <a class="social-card" href="https://github.com/zerenezgi/roblox-vtuber-studio" target="_blank" rel="noopener noreferrer">
           <span class="social-icon" aria-hidden="true">
             <svg viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 .5A11.5 11.5 0 0 0 .5 12c0 5.1 3.3 9.4 7.9 10.9.6.1.8-.3.8-.6v-2c-3.2.7-3.9-1.5-3.9-1.5-.5-1.3-1.3-1.7-1.3-1.7-1-.7.1-.7.1-.7 1.1.1 1.8 1.2 1.8 1.2 1 1.7 2.7 1.2 3.3.9.1-.7.4-1.2.7-1.5-2.6-.3-5.3-1.3-5.3-5.7 0-1.3.5-2.3 1.2-3.1-.1-.3-.5-1.5.1-3.1 0 0 1-.3 3.2 1.2a11 11 0 0 1 5.8 0c2.2-1.5 3.2-1.2 3.2-1.2.6 1.6.2 2.8.1 3.1.8.8 1.2 1.9 1.2 3.1 0 4.4-2.7 5.4-5.3 5.7.4.4.8 1.1.8 2.1v3.2c0 .3.2.7.8.6A11.5 11.5 0 0 0 23.5 12 11.5 11.5 0 0 0 12 .5Z" />
@@ -382,7 +382,7 @@ function runControlMode(): void {
     <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview" aria-label="Hide webcam preview">×</button>
   </div>
 
-  <aside id="ui-shell" class="folder-window" aria-label="Roblox VTuber Controls">
+  <aside id="ui-shell" class="folder-window" aria-label="Roblox VTuber Studio Controls">
     <nav id="tab-rail" class="folder-tabs" aria-label="Control tabs">
       <button class="folder-tab-btn active" type="button" data-tab="avatar" title="Avatar" aria-label="Avatar" aria-pressed="true">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
