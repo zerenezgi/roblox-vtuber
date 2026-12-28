@@ -400,23 +400,33 @@ export class AvatarRig {
     );
 
     if (this.hasLeftArm) {
-      this.leftArmPivot.rotation.set(
-        THREE.MathUtils.degToRad(-this.currentLeftArm.x),
-        0,
-        THREE.MathUtils.degToRad(-this.currentLeftArm.z),
-        'YXZ'
+      const leftXRad = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(this.currentLeftArm.x),
+        -0.5,
+        1.0
       );
+      const leftZRad = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(this.currentLeftArm.z),
+        -0.4,
+        2.65
+      );
+      this.leftArmPivot.rotation.set(-leftXRad, 0, -leftZRad, 'YXZ');
     } else {
       this.leftArmPivot.rotation.set(0, 0, 0, 'YXZ');
     }
 
     if (this.hasRightArm) {
-      this.rightArmPivot.rotation.set(
-        THREE.MathUtils.degToRad(-this.currentRightArm.x),
-        0,
-        THREE.MathUtils.degToRad(this.currentRightArm.z),
-        'YXZ'
+      const rightXRad = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(this.currentRightArm.x),
+        -0.5,
+        1.0
       );
+      const rightZRad = THREE.MathUtils.clamp(
+        THREE.MathUtils.degToRad(this.currentRightArm.z),
+        -0.4,
+        2.65
+      );
+      this.rightArmPivot.rotation.set(-rightXRad, 0, rightZRad, 'YXZ');
     } else {
       this.rightArmPivot.rotation.set(0, 0, 0, 'YXZ');
     }

@@ -7,7 +7,14 @@ const POSE_MODEL_URL =
   'https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_lite/float16/1/pose_landmarker_lite.task';
 
 const MIN_INFERENCE_INTERVAL_MS = 45;
-const MIN_VISIBILITY = 0.35;
+const MIN_VISIBILITY = 0.45;
+const DEFAULT_NEUTRAL_ELEVATION_RAD = 0.15;
+const DEFAULT_NEUTRAL_FORWARD_RAD = 0.0;
+const MIN_DELTA_ELEVATION_RAD = -0.35;
+const MAX_DELTA_ELEVATION_RAD = 2.6;
+const MIN_DELTA_FORWARD_RAD = -0.45;
+const MAX_DELTA_FORWARD_RAD = 0.95;
+const FORWARD_FILTER_ALPHA = 0.22;
 
 export interface ArmTrackingState {
   enabled: boolean;
@@ -24,9 +31,9 @@ interface LandmarkPoint {
   visibility?: number;
 }
 
-interface RawArmPair {
-  left: ArmAnglesDeg | null;
-  right: ArmAnglesDeg | null;
+interface ArmAnglesRad {
+  elevation: number;
+  forward: number;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -37,47 +44,89 @@ function radToDeg(rad: number): number {
   return (rad * 180) / Math.PI;
 }
 
-function computeArmAngles(
+function isLandmarkUsable(
+  pt: LandmarkPoint | undefined,
+  checkBounds = true
+): pt is LandmarkPoint {
+  if (!pt) return false;
+  if (typeof pt.visibility === 'number' && pt.visibility < MIN_VISIBILITY) {
+    return false;
+  }
+  if (checkBounds && (pt.y < -0.05 || pt.y > 1.05 || pt.x < -0.15 || pt.x > 1.15)) {
+    return false;
+  }
+  return true;
+}
+
+function computeArmElevationRad(
   shoulder: LandmarkPoint,
   elbow: LandmarkPoint,
   wrist: LandmarkPoint | undefined,
-  outwardSign: 1 | -1
-): ArmAnglesDeg | null {
-  if (typeof elbow.visibility === 'number' && elbow.visibility < MIN_VISIBILITY) {
+  midShoulderX: number,
+  videoAspect: number
+): number | null {
+  if (!isLandmarkUsable(shoulder, false) || !isLandmarkUsable(elbow, true)) {
     return null;
   }
 
-  let vx = elbow.x - shoulder.x;
-  let vy = elbow.y - shoulder.y;
-  let vz = elbow.z - shoulder.z;
+  let dx = elbow.x - shoulder.x;
+  let dy = elbow.y - shoulder.y;
 
-  if (
-    wrist &&
-    (typeof wrist.visibility !== 'number' || wrist.visibility >= MIN_VISIBILITY)
-  ) {
-    const wx = wrist.x - shoulder.x;
-    const wy = wrist.y - shoulder.y;
-    const wz = wrist.z - shoulder.z;
-    vx = vx * 0.65 + wx * 0.35;
-    vy = vy * 0.65 + wy * 0.35;
-    vz = vz * 0.65 + wz * 0.35;
+  if (isLandmarkUsable(wrist, true)) {
+    const wdx = wrist.x - shoulder.x;
+    const wdy = wrist.y - shoulder.y;
+    dx = dx * 0.4 + wdx * 0.6;
+    dy = dy * 0.4 + wdy * 0.6;
   }
 
-  const mag = Math.hypot(vx, vy, vz);
-  if (mag < 1e-4) return null;
+  // Dynamic outward sign relative to torso midline so outX > 0 is always outward
+  const outwardSign = shoulder.x >= midShoulderX ? 1 : -1;
+  const outX = dx * outwardSign * videoAspect;
+  // In MediaPipe image coords, y increases downward: downY > 0 means arm hangs down (0 rad)
+  const downY = dy;
 
-  const raiseDeg = radToDeg(Math.atan2(vx * outwardSign, vy));
-  const forwardDeg = radToDeg(Math.atan2(-vz, Math.hypot(vx * 0.5, vy)));
+  if (Math.hypot(outX, downY) < 0.02) {
+    return null;
+  }
 
-  return { x: forwardDeg, z: raiseDeg };
+  // Guard the ±π branch cut when arm is overhead leaning slightly inward
+  const safeOutX = downY < 0 ? Math.max(outX, 0.001) : outX;
+  return Math.atan2(safeOutX, downY);
+}
+
+function computeArmForwardRad(
+  shoulder: LandmarkPoint | undefined,
+  elbow: LandmarkPoint | undefined,
+  wrist: LandmarkPoint | undefined
+): number | null {
+  if (!isLandmarkUsable(shoulder, false) || !isLandmarkUsable(elbow, false)) {
+    return null;
+  }
+
+  let dx = elbow.x - shoulder.x;
+  let dy = elbow.y - shoulder.y;
+  let dz = elbow.z - shoulder.z;
+
+  if (isLandmarkUsable(wrist, false)) {
+    dx = dx * 0.4 + (wrist.x - shoulder.x) * 0.6;
+    dy = dy * 0.4 + (wrist.y - shoulder.y) * 0.6;
+    dz = dz * 0.4 + (wrist.z - shoulder.z) * 0.6;
+  }
+
+  if (Math.hypot(dx, dy, dz) < 1e-3) {
+    return null;
+  }
+
+  // Dampen noisy MediaPipe Z depth and keep forward tilt conservative
+  return Math.atan2(-dz, Math.hypot(dx * 0.5, Math.abs(dy)) + 0.05) * 0.55;
 }
 
 /**
  * Lazy-loaded MediaPipe Pose Landmarker (Lite) tracker.
  * - Never downloads or initializes the model while `Arm Tracking` is Off.
  * - Reads only shoulder, elbow, and wrist landmarks (11, 12, 13, 14, 15, 16).
- * - Reports relative arm deltas from the calibrated neutral pose so avatars
- *   frozen in emote poses animate naturally.
+ * - Uses hanging-down = 0 rad elevation reference with 0.15 rad default neutral
+ *   and relative calibration so arms never flip 180° overhead.
  */
 export class ArmTracker {
   private landmarker: PoseLandmarker | null = null;
@@ -91,10 +140,18 @@ export class ArmTracker {
   private lastVideoTime = -1;
   private lastInferMs = 0;
 
-  private rawLeft: ArmAnglesDeg | null = null;
-  private rawRight: ArmAnglesDeg | null = null;
-  private neutralLeft: ArmAnglesDeg | null = null;
-  private neutralRight: ArmAnglesDeg | null = null;
+  private rawLeft: ArmAnglesRad | null = null;
+  private rawRight: ArmAnglesRad | null = null;
+  private filteredForwardLeft = 0;
+  private filteredForwardRight = 0;
+  private neutralLeft: ArmAnglesRad = {
+    elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
+    forward: DEFAULT_NEUTRAL_FORWARD_RAD,
+  };
+  private neutralRight: ArmAnglesRad = {
+    elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
+    forward: DEFAULT_NEUTRAL_FORWARD_RAD,
+  };
   private mappedLeft: ArmAnglesDeg = { x: 0, z: 0 };
   private mappedRight: ArmAnglesDeg = { x: 0, z: 0 };
   private lastDrawLandmarks: LandmarkPoint[] | null = null;
@@ -200,48 +257,47 @@ export class ArmTracker {
     this.lastInferMs = 0;
     this.rawLeft = null;
     this.rawRight = null;
-    this.neutralLeft = null;
-    this.neutralRight = null;
+    this.filteredForwardLeft = 0;
+    this.filteredForwardRight = 0;
+    this.neutralLeft = {
+      elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
+      forward: DEFAULT_NEUTRAL_FORWARD_RAD,
+    };
+    this.neutralRight = {
+      elevation: DEFAULT_NEUTRAL_ELEVATION_RAD,
+      forward: DEFAULT_NEUTRAL_FORWARD_RAD,
+    };
     this.mappedLeft = { x: 0, z: 0 };
     this.mappedRight = { x: 0, z: 0 };
     this.lastDrawLandmarks = null;
   }
 
-  private extractRawPair(landmarks: LandmarkPoint[]): RawArmPair {
-    const lShoulder = landmarks[11];
-    const rShoulder = landmarks[12];
-    const lElbow = landmarks[13];
-    const rElbow = landmarks[14];
-    const lWrist = landmarks[15];
-    const rWrist = landmarks[16];
-
-    const left =
-      lShoulder && lElbow
-        ? computeArmAngles(lShoulder, lElbow, lWrist, 1)
-        : null;
-    const right =
-      rShoulder && rElbow
-        ? computeArmAngles(rShoulder, rElbow, rWrist, -1)
-        : null;
-
-    return { left, right };
-  }
-
   private updateMappedAngles(): void {
     const deltaFor = (
-      raw: ArmAnglesDeg | null,
-      neutral: ArmAnglesDeg | null
+      raw: ArmAnglesRad | null,
+      neutral: ArmAnglesRad
     ): ArmAnglesDeg => {
-      if (!raw || !neutral) return { x: 0, z: 0 };
+      if (!raw) return { x: 0, z: 0 };
+      const deltaElevationRad = clamp(
+        raw.elevation - neutral.elevation,
+        MIN_DELTA_ELEVATION_RAD,
+        MAX_DELTA_ELEVATION_RAD
+      );
+      const deltaForwardRad = clamp(
+        raw.forward - neutral.forward,
+        MIN_DELTA_FORWARD_RAD,
+        MAX_DELTA_FORWARD_RAD
+      );
       return {
-        x: clamp(raw.x - neutral.x, -60, 95),
-        z: clamp(raw.z - neutral.z, -70, 125),
+        x: radToDeg(deltaForwardRad),
+        z: radToDeg(deltaElevationRad),
       };
     };
 
     const anatLeft = deltaFor(this.rawLeft, this.neutralLeft);
     const anatRight = deltaFor(this.rawRight, this.neutralRight);
 
+    // Mirror ON matches face wink convention: screen-left follows 11/13/15, screen-right follows 12/14/16
     if (this.mirror) {
       this.mappedLeft = anatLeft;
       this.mappedRight = anatRight;
@@ -270,27 +326,69 @@ export class ArmTracker {
       this.lastInferMs = nowMs;
 
       const result = this.landmarker.detectForVideo(videoEl, nowMs);
-      const worldPts = result.worldLandmarks?.[0] as LandmarkPoint[] | undefined;
       const imagePts = result.landmarks?.[0] as LandmarkPoint[] | undefined;
-      const sourcePts = worldPts && worldPts.length > 16 ? worldPts : imagePts;
+      const worldPts = result.worldLandmarks?.[0] as LandmarkPoint[] | undefined;
 
       this.lastDrawLandmarks = imagePts && imagePts.length > 16 ? imagePts : null;
 
-      if (sourcePts) {
-        const pair = this.extractRawPair(sourcePts);
-        this.hasPose = pair.left !== null || pair.right !== null;
+      if (imagePts && imagePts.length > 16) {
+        const lShoulder = imagePts[11];
+        const rShoulder = imagePts[12];
+        const midShoulderX = (lShoulder.x + rShoulder.x) * 0.5;
+        const videoAspect =
+          videoEl.videoWidth > 0 && videoEl.videoHeight > 0
+            ? videoEl.videoWidth / videoEl.videoHeight
+            : 4 / 3;
 
-        if (pair.left) {
-          this.rawLeft = pair.left;
-          if (!this.neutralLeft) this.neutralLeft = { ...pair.left };
+        const leftElev = computeArmElevationRad(
+          lShoulder,
+          imagePts[13],
+          imagePts[15],
+          midShoulderX,
+          videoAspect
+        );
+        const rightElev = computeArmElevationRad(
+          rShoulder,
+          imagePts[14],
+          imagePts[16],
+          midShoulderX,
+          videoAspect
+        );
+
+        const rawFwdLeft =
+          worldPts && worldPts.length > 16
+            ? computeArmForwardRad(worldPts[11], worldPts[13], worldPts[15])
+            : null;
+        const rawFwdRight =
+          worldPts && worldPts.length > 16
+            ? computeArmForwardRad(worldPts[12], worldPts[14], worldPts[16])
+            : null;
+
+        if (rawFwdLeft !== null) {
+          this.filteredForwardLeft +=
+            (rawFwdLeft - this.filteredForwardLeft) * FORWARD_FILTER_ALPHA;
         }
-        if (pair.right) {
-          this.rawRight = pair.right;
-          if (!this.neutralRight) this.neutralRight = { ...pair.right };
+        if (rawFwdRight !== null) {
+          this.filteredForwardRight +=
+            (rawFwdRight - this.filteredForwardRight) * FORWARD_FILTER_ALPHA;
         }
+
+        this.rawLeft =
+          leftElev !== null
+            ? { elevation: leftElev, forward: this.filteredForwardLeft }
+            : null;
+        this.rawRight =
+          rightElev !== null
+            ? { elevation: rightElev, forward: this.filteredForwardRight }
+            : null;
+
+        this.hasPose = this.rawLeft !== null || this.rawRight !== null;
         this.updateMappedAngles();
       } else {
+        this.rawLeft = null;
+        this.rawRight = null;
         this.hasPose = false;
+        this.updateMappedAngles();
       }
     }
 
@@ -324,8 +422,7 @@ export class ArmTracker {
       const s = landmarks[iShoulder];
       const e = landmarks[iElbow];
       const wr = landmarks[iWrist];
-      if (!s || !e) return;
-      if (typeof e.visibility === 'number' && e.visibility < MIN_VISIBILITY) return;
+      if (!isLandmarkUsable(s, false) || !isLandmarkUsable(e, true)) return;
 
       const sp = toPx(s);
       const ep = toPx(e);
@@ -334,7 +431,7 @@ export class ArmTracker {
       ctx.beginPath();
       ctx.moveTo(sp.x, sp.y);
       ctx.lineTo(ep.x, ep.y);
-      if (wr && (typeof wr.visibility !== 'number' || wr.visibility >= MIN_VISIBILITY)) {
+      if (isLandmarkUsable(wr, true)) {
         const wp = toPx(wr);
         ctx.lineTo(wp.x, wp.y);
       }
