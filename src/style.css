@@ -545,6 +545,7 @@ body.overlay-mode .viewport[data-bg='transparent'] {
   position: fixed;
   right: 16px;
   bottom: 16px;
+  z-index: 20;
   width: 208px;
   height: 156px;
   border-radius: 10px;

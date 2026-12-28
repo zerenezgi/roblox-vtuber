@@ -650,7 +650,6 @@ function runControlMode(): void {
   };
 
   let activeGuideRadius = 0.85;
-  let backgroundMode: BackgroundMode = appSettings.backgroundMode;
   let lightingPreset: LightingPreset = appSettings.lightingPreset;
   let brightness = appSettings.brightness;
   let guideEnabled = false;
@@ -802,12 +801,7 @@ function runControlMode(): void {
   }
 
   function isPreviewVisibleNow(): boolean {
-    return (
-      faceTracker.isActive() &&
-      previewEnabled &&
-      backgroundMode === 'dark' &&
-      !panel.hidden
-    );
+    return faceTracker.isActive() && previewEnabled && !panel.hidden;
   }
 
   function syncPreviewVisibility(): void {
@@ -831,12 +825,10 @@ function runControlMode(): void {
   }
 
   function setBackgroundMode(mode: BackgroundMode, persist = true): void {
-    backgroundMode = mode;
     viewer.setBackground(mode);
     for (const btn of bgButtons) {
       btn.classList.toggle('active', btn.dataset.bgMode === mode);
     }
-    syncPreviewVisibility();
     if (persist) {
       appSettings.backgroundMode = mode;
       saveAppSettings(appSettings);
