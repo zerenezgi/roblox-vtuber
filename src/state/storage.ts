@@ -18,6 +18,7 @@ export interface AppSettings {
   micDeviceId: string;
   micThreshold: number;
   micBounce: number;
+  onboardingDone: boolean;
 }
 
 export interface AvatarProfile {
@@ -28,6 +29,7 @@ export interface AvatarProfile {
 }
 
 const APP_SETTINGS_KEY = 'roblox-vtuber:app-settings:v1';
+const BG_IMAGE_KEY = 'roblox-vtuber:bg-image:v1';
 const AVATAR_PROFILE_PREFIX = 'roblox-vtuber:avatar-profile:v1:';
 const MAX_RECENT = 5;
 
@@ -44,10 +46,11 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   micDeviceId: '',
   micThreshold: 0.04,
   micBounce: 1.0,
+  onboardingDone: false,
 };
 
 const VALID_LIGHTING = new Set<LightingPreset>(['bright', 'soft']);
-const VALID_BG = new Set<BackgroundMode>(['dark', 'green', 'magenta', 'transparent']);
+const VALID_BG = new Set<BackgroundMode>(['dark', 'green', 'magenta', 'image']);
 const VALID_CAM_PRESET = new Set<CameraPreset>(['bust', 'closeup', 'full']);
 
 function clamp(value: number, min: number, max: number): number {
@@ -133,9 +136,35 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.micBounce === 'number' && Number.isFinite(parsed.micBounce)
           ? clamp(parsed.micBounce, 0, 2.0)
           : DEFAULT_APP_SETTINGS.micBounce,
+      onboardingDone:
+        typeof parsed.onboardingDone === 'boolean'
+          ? parsed.onboardingDone
+          : DEFAULT_APP_SETTINGS.onboardingDone,
     };
   } catch {
     return { ...DEFAULT_APP_SETTINGS };
+  }
+}
+
+export function loadBackgroundImage(): string | null {
+  try {
+    const val = window.localStorage.getItem(BG_IMAGE_KEY);
+    return val && val.startsWith('data:image/') ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveBackgroundImage(dataUrl: string | null): boolean {
+  try {
+    if (!dataUrl) {
+      window.localStorage.removeItem(BG_IMAGE_KEY);
+      return true;
+    }
+    window.localStorage.setItem(BG_IMAGE_KEY, dataUrl);
+    return true;
+  } catch {
+    return false;
   }
 }
 

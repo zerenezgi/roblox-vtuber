@@ -16,9 +16,11 @@ import {
 import {
   loadAppSettings,
   loadAvatarProfile,
+  loadBackgroundImage,
   pushRecentUsername,
   saveAppSettings,
   saveAvatarProfile,
+  saveBackgroundImage,
 } from './state/storage';
 import {
   ControlSyncClient,
@@ -28,6 +30,48 @@ import {
 } from './sync/syncClient';
 import { FaceTracker } from './tracking/faceTracker';
 import { MicTracker } from './tracking/micTracker';
+
+type TabId = 'avatar' | 'tracking' | 'audio' | 'scene';
+
+interface TourStep {
+  title: string;
+  description: string;
+  openTab: TabId;
+  highlightTabs: TabId[];
+}
+
+const TOUR_STEPS: TourStep[] = [
+  {
+    title: 'Load Your Avatar',
+    description:
+      'Enter any Roblox username and click Load to pull your 3D avatar automatically.',
+    openTab: 'avatar',
+    highlightTabs: ['avatar'],
+  },
+  {
+    title: 'Enable Tracking & Mic',
+    description:
+      'Turn on your webcam and microphone, look straight ahead, and click Calibrate for natural movement.',
+    openTab: 'tracking',
+    highlightTabs: ['tracking', 'audio'],
+  },
+  {
+    title: 'Adjust Face Rig',
+    description:
+      'If eyes or mouth look slightly misaligned, expand Face Settings and drag boxes with Pin Face.',
+    openTab: 'avatar',
+    highlightTabs: ['avatar'],
+  },
+  {
+    title: 'Connect to OBS',
+    description:
+      'Click Copy OBS URL and paste it as a Browser Source in OBS for a transparent live overlay.',
+    openTab: 'scene',
+    highlightTabs: ['scene'],
+  },
+];
+
+const MAX_PERSISTED_BG_BYTES = 3.2 * 1024 * 1024;
 
 const app = document.querySelector<HTMLDivElement>('#app');
 if (!app) {
@@ -39,6 +83,14 @@ const isOverlayMode =
   urlParams.get('overlay') === '1' ||
   urlParams.get('overlay') === 'true' ||
   window.location.pathname.replace(/\/+$/, '') === '/overlay';
+
+function updateSliderFill(slider: HTMLInputElement): void {
+  const min = Number.parseFloat(slider.min || '0');
+  const max = Number.parseFloat(slider.max || '100');
+  const val = Number.parseFloat(slider.value || '0');
+  const pct = max > min ? ((val - min) / (max - min)) * 100 : 0;
+  slider.style.setProperty('--slider-pct', `${Math.min(100, Math.max(0, pct))}%`);
+}
 
 function runOverlayMode(): void {
   document.body.classList.add('overlay-mode');
@@ -198,354 +250,466 @@ function runControlMode(): void {
   app!.innerHTML = `
   <div id="viewport" class="viewport" data-bg="dark"></div>
 
-  <button id="show-panel-btn" class="floating-toggle" type="button" hidden aria-label="Show control panel">
-    Panel <span class="kbd">H</span>
+  <button id="show-ui-btn" class="floating-toggle" type="button" hidden aria-label="Show controls">
+    Show UI <span class="kbd">H</span>
   </button>
+
+  <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
+    <span class="help-q">?</span>
+    <span>How to Use</span>
+  </button>
+
+  <div id="tour-card" class="tour-card" role="dialog" aria-labelledby="tour-title" hidden>
+    <div class="tour-top">
+      <span id="tour-step-badge" class="tour-step-badge">Step 1 of 4</span>
+      <div id="tour-dots" class="tour-dots" aria-hidden="true">
+        <span class="tour-dot active"></span>
+        <span class="tour-dot"></span>
+        <span class="tour-dot"></span>
+        <span class="tour-dot"></span>
+      </div>
+    </div>
+    <h2 id="tour-title" class="tour-title">Load Your Avatar</h2>
+    <p id="tour-desc" class="tour-desc"></p>
+    <div class="tour-actions">
+      <button id="tour-skip-btn" class="tour-skip-btn" type="button">Skip</button>
+      <div class="tour-nav">
+        <button id="tour-back-btn" class="btn btn-secondary tour-btn" type="button">Back</button>
+        <button id="tour-next-btn" class="btn btn-primary tour-btn" type="button">Next</button>
+      </div>
+    </div>
+  </div>
 
   <div id="webcam-preview" class="preview-card" hidden>
     <video id="webcam-video" class="preview-video mirrored" autoplay playsinline muted></video>
-    <canvas id="webcam-overlay" class="preview-overlay" width="208" height="156"></canvas>
-    <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview">×</button>
+    <canvas id="webcam-overlay" class="preview-overlay" width="212" height="159"></canvas>
+    <button id="preview-close-btn" class="preview-close" type="button" title="Hide preview" aria-label="Hide webcam preview">×</button>
   </div>
 
-  <aside id="control-panel" class="panel">
-    <header class="panel-header">
-      <div class="brand">
-        <h1>Roblox VTuber</h1>
-        <span class="badge">MVP</span>
-      </div>
-      <button id="hide-panel-btn" class="icon-btn" type="button" title="Hide panel (H)">
-        Hide
+  <div id="ui-shell" class="ui-shell">
+    <nav id="tab-rail" class="tab-rail" aria-label="Control tabs">
+      <button class="rail-btn active" type="button" data-tab="avatar" title="Avatar" aria-label="Avatar" aria-pressed="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="12" cy="8.2" r="3.6" />
+          <path d="M5 19.5c.8-3.4 3.4-5.3 7-5.3s6.2 1.9 7 5.3" />
+        </svg>
       </button>
-    </header>
 
-    <section class="section">
-      <label class="label" for="username-input">Roblox Username</label>
-      <form id="avatar-form" class="input-row">
-        <input
-          id="username-input"
-          class="input"
-          type="text"
-          placeholder="e.g. Builderman"
-          autocomplete="off"
-          spellcheck="false"
-        />
-        <button id="load-btn" class="btn btn-primary" type="submit">Load</button>
-      </form>
-      <div id="recent-avatars" class="recent-chips" hidden></div>
-      <p id="status-text" class="status" role="status" aria-live="polite">
-        Enter a username to load a 3D avatar.
-      </p>
-    </section>
+      <button class="rail-btn" type="button" data-tab="tracking" title="Tracking" aria-label="Tracking" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="6.5" width="13.5" height="11" rx="2.4" />
+          <path d="M16.5 10.2 21 7.6v8.8l-4.5-2.6" />
+        </svg>
+      </button>
 
-    <section id="avatar-info" class="section info-card" hidden>
-      <div class="info-top">
-        <div class="info-names">
-          <div id="info-display-name" class="info-display">—</div>
-          <div id="info-username" class="info-handle">@—</div>
-        </div>
-        <span id="info-type" class="pill">—</span>
-      </div>
-      <div class="info-meta">
-        <span>Mesh groups</span>
-        <span id="info-groups" class="mono">0</span>
-      </div>
-    </section>
+      <button class="rail-btn" type="button" data-tab="audio" title="Audio" aria-label="Audio" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="9" y="3.5" width="6" height="10.5" rx="3" />
+          <path d="M6 11.5a6 6 0 0 0 12 0" />
+          <path d="M12 17.5v3.2" />
+          <path d="M8.8 20.7h6.4" />
+        </svg>
+      </button>
 
-    <section id="tracking-section" class="section">
-      <div class="section-head">
-        <span class="label">Tracking</span>
-        <span id="tracking-status" class="summary-pill mono">Idle</span>
-      </div>
+      <button class="rail-btn" type="button" data-tab="scene" title="Scene & OBS" aria-label="Scene & OBS" aria-pressed="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4.5" width="18" height="12" rx="2.2" />
+          <path d="M8.5 20h7" />
+          <path d="M12 16.5V20" />
+          <circle cx="8.5" cy="10.5" r="1.4" />
+          <path d="m11 13.5 2.5-2.7 3.2 2.7" />
+        </svg>
+      </button>
 
-      <div class="btn-grid-2">
-        <button id="webcam-btn" class="btn btn-secondary btn-compact" type="button">
-          Start Webcam
-        </button>
-        <button id="calibrate-btn" class="btn btn-secondary btn-compact" type="button" disabled>
-          Calibrate
-        </button>
-      </div>
+      <div class="rail-divider" aria-hidden="true"></div>
 
-      <div class="btn-grid-2">
-        <button id="mirror-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
-          Mirror
-        </button>
-        <button id="preview-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
-          Preview
-        </button>
-      </div>
+      <button id="hide-ui-btn" class="rail-btn rail-btn-util" type="button" title="Hide UI (H)" aria-label="Hide UI">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 3l18 18" />
+          <path d="M10.6 10.6a2.5 2.5 0 0 0 3.4 3.4" />
+          <path d="M9.4 5.3A10.2 10.2 0 0 1 12 5c5.2 0 9 4.5 9.8 7-.4 1.2-1.4 2.8-3 4.2" />
+          <path d="M6.3 6.8C4.1 8.3 2.7 10.4 2.2 12c.9 2.5 4.6 7 9.8 7 1.6 0 3.1-.4 4.4-1.1" />
+        </svg>
+      </button>
+    </nav>
 
-      <div class="section-head">
-        <span class="slider-label">Idle Sway</span>
-        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Idle sway toggle">
-          <button class="seg-btn seg-btn-mini active" type="button" data-sway-mode="on">On</button>
-          <button class="seg-btn seg-btn-mini" type="button" data-sway-mode="off">Off</button>
-        </div>
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="smoothing-slider">Smoothing</label>
-          <span id="smoothing-value" class="mono">40%</span>
-        </div>
-        <input id="smoothing-slider" class="slider" type="range" min="0" max="85" step="5" value="40" />
-      </div>
-
-      <div class="sub-divider"></div>
-
-      <div class="mic-row">
-        <button id="mic-btn" class="btn btn-secondary btn-compact mic-btn" type="button">
-          Start Mic
-        </button>
-        <div class="meter-track" title="Microphone level">
-          <div id="mic-meter-fill" class="meter-fill"></div>
-          <div id="mic-threshold-mark" class="meter-threshold" style="left: 4%;"></div>
-        </div>
-      </div>
-
-      <select id="mic-device-select" class="select" aria-label="Microphone input device" title="Microphone input device">
-        <option value="">Default Microphone</option>
-      </select>
-
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="mic-threshold-slider">Threshold</label>
-          <span id="mic-threshold-value" class="mono">4%</span>
-        </div>
-        <input id="mic-threshold-slider" class="slider" type="range" min="1" max="25" step="1" value="4" />
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="mic-bounce-slider">Bounce</label>
-          <span id="mic-bounce-value" class="mono">100%</span>
-        </div>
-        <input id="mic-bounce-slider" class="slider" type="range" min="0" max="200" step="10" value="100" />
-      </div>
-    </section>
-
-    <section id="face-section" class="section" hidden>
-      <div class="section-head">
-        <span class="label">Face Rig</span>
-        <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Face rig toggle">
-          <button class="seg-btn seg-btn-mini active" type="button" data-face-mode="on">On</button>
-          <button class="seg-btn seg-btn-mini" type="button" data-face-mode="off">Off</button>
-        </div>
-      </div>
-
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="face-intensity-slider">Intensity</label>
-          <span id="face-intensity-value" class="mono">100%</span>
-        </div>
-        <input
-          id="face-intensity-slider"
-          class="slider"
-          type="range"
-          min="0.50"
-          max="2.00"
-          step="0.05"
-          value="1.00"
-        />
-      </div>
-
-      <div id="pin-guide" class="pin-guide" hidden>
-        <div class="pin-step-wrap">
-          <span id="pin-step-dot" class="pin-dot"></span>
-          <span id="pin-step-text" class="pin-step-text">1/3 Drag or click Left Eye</span>
-        </div>
-        <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
-      </div>
-
-      <details id="face-settings-details" class="collapsible">
-        <summary class="collapsible-summary">
-          <span>Face Settings</span>
-          <span id="face-source-pill" class="summary-pill mono">Default</span>
-        </summary>
-        <div class="collapsible-body">
-          <div class="parts-actions">
-            <button id="pin-face-btn" class="btn btn-secondary btn-compact" type="button">
-              Pin Face
-            </button>
-            <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
-              Show Boxes
-            </button>
+    <aside id="tab-card" class="tab-card" aria-label="Settings">
+      <!-- TAB 1: AVATAR -->
+      <div class="tab-pane" data-pane="avatar">
+        <div class="card-header">
+          <div class="card-title-group">
+            <h1 class="card-title">Avatar</h1>
           </div>
-          <span id="face-mode-label" class="subtle-note">3D Island Scale</span>
+          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        </div>
 
-          <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
-            <canvas id="face-uv-preview" class="uv-preview-canvas" width="160" height="160"></canvas>
-            <span id="uv-preview-hint" class="subtle-note" hidden>Drag a box on 3D face or here</span>
-          </div>
-
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
-              <span id="mouth-narrow-value" class="mono">45%</span>
-            </div>
+        <section class="section-block first">
+          <label class="label" for="username-input">Roblox Username</label>
+          <form id="avatar-form" class="input-row">
             <input
-              id="mouth-narrow-slider"
-              class="slider"
-              type="range"
-              min="0"
-              max="1.00"
-              step="0.05"
-              value="0.45"
+              id="username-input"
+              class="input"
+              type="text"
+              placeholder="e.g. Builderman"
+              autocomplete="off"
+              spellcheck="false"
             />
-          </div>
-
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="blink-min-slider">Closed Eye</label>
-              <span id="blink-min-value" class="mono">24%</span>
-            </div>
-            <input
-              id="blink-min-slider"
-              class="slider"
-              type="range"
-              min="0.10"
-              max="0.45"
-              step="0.02"
-              value="0.24"
-            />
-          </div>
-
-          <div class="parts-actions">
-            <button id="face-test-blink-btn" class="mini-btn mini-btn-tall" type="button">Test Blink</button>
-            <button id="face-test-talk-btn" class="mini-btn mini-btn-tall" type="button">Test Talk</button>
-          </div>
-        </div>
-      </details>
-    </section>
-
-    <section id="rig-section" class="section" hidden>
-      <div class="section-head">
-        <span class="label">Segmentation</span>
-        <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
-          Guide
-        </button>
-      </div>
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="neck-slider">Neck Line</label>
-          <span id="neck-value" class="mono">72%</span>
-        </div>
-        <input
-          id="neck-slider"
-          class="slider"
-          type="range"
-          min="0.50"
-          max="0.90"
-          step="0.01"
-          value="0.72"
-        />
-      </div>
-
-      <details id="head-test-details" class="collapsible">
-        <summary class="collapsible-summary">
-          <span>Test Head Rotation</span>
-          <span id="head-test-pill" class="summary-pill mono">Manual</span>
-        </summary>
-        <div class="collapsible-body">
-          <p id="test-paused-note" class="subtle-note" hidden>
-            Webcam active — manual sliders paused.
+            <button id="load-btn" class="btn btn-primary" type="submit">Load</button>
+          </form>
+          <div id="recent-avatars" class="recent-chips" hidden></div>
+          <p id="status-text" class="status" role="status" aria-live="polite">
+            Enter a Roblox username to load your 3D avatar.
           </p>
+
+          <div id="avatar-info" class="avatar-card" hidden>
+            <div class="info-top">
+              <div class="info-names">
+                <div id="info-display-name" class="info-display">—</div>
+                <div id="info-username" class="info-handle">@—</div>
+              </div>
+              <span id="info-type" class="pill">—</span>
+            </div>
+            <p id="r15-tip" class="r15-tip" hidden>
+              Tip: Neutral profile pose works best for R15.
+            </p>
+          </div>
+        </section>
+
+        <section id="face-section" class="section-block" hidden>
+          <div class="section-head">
+            <span class="label">Face Rig</span>
+            <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Face rig toggle">
+              <button class="seg-btn seg-btn-mini active" type="button" data-face-mode="on">On</button>
+              <button class="seg-btn seg-btn-mini" type="button" data-face-mode="off">Off</button>
+            </div>
+          </div>
+
           <div class="slider-row">
             <div class="slider-header">
-              <label class="slider-label" for="yaw-slider">Yaw</label>
-              <span id="yaw-value" class="mono">0°</span>
+              <label class="slider-label" for="face-intensity-slider">Intensity</label>
+              <span id="face-intensity-value" class="mono">100%</span>
             </div>
-            <input id="yaw-slider" class="slider" type="range" min="-45" max="45" step="1" value="0" />
+            <input
+              id="face-intensity-slider"
+              class="slider"
+              type="range"
+              min="0.50"
+              max="2.00"
+              step="0.05"
+              value="1.00"
+            />
+          </div>
+
+          <div id="pin-guide" class="pin-guide" hidden>
+            <div class="pin-step-wrap">
+              <span id="pin-step-dot" class="pin-dot"></span>
+              <span id="pin-step-text" class="pin-step-text">1/3 Drag or click Left Eye</span>
+            </div>
+            <button id="pin-cancel-btn" class="mini-btn" type="button">Cancel</button>
+          </div>
+
+          <details id="face-settings-details" class="collapsible">
+            <summary class="collapsible-summary">
+              <span>Face Settings</span>
+              <span id="face-source-pill" class="summary-pill mono">Default</span>
+            </summary>
+            <div class="collapsible-body">
+              <div class="pin-row">
+                <button id="pin-face-btn" class="btn btn-secondary btn-compact" type="button">
+                  Pin Face
+                </button>
+                <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
+                  Show Boxes
+                </button>
+              </div>
+              <div class="section-head">
+                <span class="subtle-note">Mode</span>
+                <span id="face-mode-label" class="summary-pill mono">—</span>
+              </div>
+
+              <div id="face-uv-preview-wrap" class="uv-preview-wrap" hidden>
+                <canvas id="face-uv-preview" class="uv-preview-canvas" width="160" height="160"></canvas>
+                <span id="uv-preview-hint" class="subtle-note" hidden>
+                  Drag directly here or on the 3D head.
+                </span>
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-header">
+                  <label class="slider-label" for="mouth-narrow-slider">Rest Narrow</label>
+                  <span id="mouth-narrow-value" class="mono">45%</span>
+                </div>
+                <input
+                  id="mouth-narrow-slider"
+                  class="slider"
+                  type="range"
+                  min="0.00"
+                  max="1.00"
+                  step="0.05"
+                  value="0.45"
+                />
+              </div>
+
+              <div class="slider-row">
+                <div class="slider-header">
+                  <label class="slider-label" for="blink-min-slider">Closed Eye</label>
+                  <span id="blink-min-value" class="mono">24%</span>
+                </div>
+                <input
+                  id="blink-min-slider"
+                  class="slider"
+                  type="range"
+                  min="0.10"
+                  max="0.40"
+                  step="0.02"
+                  value="0.24"
+                />
+              </div>
+
+              <div class="btn-grid-2">
+                <button id="face-test-blink-btn" class="btn btn-secondary btn-compact" type="button">
+                  Test Blink
+                </button>
+                <button id="face-test-talk-btn" class="btn btn-secondary btn-compact" type="button">
+                  Test Talk
+                </button>
+              </div>
+            </div>
+          </details>
+        </section>
+
+        <section id="rig-section" class="section-block" hidden>
+          <div class="section-head">
+            <span class="label">Neck Line</span>
+            <button id="guide-toggle-btn" class="mini-btn" type="button" aria-pressed="false">
+              Guide
+            </button>
           </div>
           <div class="slider-row">
             <div class="slider-header">
-              <label class="slider-label" for="pitch-slider">Pitch</label>
-              <span id="pitch-value" class="mono">0°</span>
+              <label class="slider-label" for="neck-slider">Pivot Height</label>
+              <span id="neck-value" class="mono">72%</span>
             </div>
-            <input id="pitch-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+            <input
+              id="neck-slider"
+              class="slider"
+              type="range"
+              min="0.50"
+              max="0.90"
+              step="0.01"
+              value="0.72"
+            />
           </div>
-          <div class="slider-row">
-            <div class="slider-header">
-              <label class="slider-label" for="roll-slider">Roll</label>
-              <span id="roll-value" class="mono">0°</span>
-            </div>
-            <input id="roll-slider" class="slider" type="range" min="-30" max="30" step="1" value="0" />
+        </section>
+      </div>
+
+      <!-- TAB 2: TRACKING -->
+      <div class="tab-pane" data-pane="tracking" hidden>
+        <div class="card-header">
+          <div class="card-title-group">
+            <h1 class="card-title">Tracking</h1>
+            <span id="tracking-status" class="summary-pill mono">Idle</span>
           </div>
-          <button id="reset-head-btn" class="mini-btn" type="button">Reset Rotation</button>
+          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
         </div>
-      </details>
-    </section>
 
-    <section class="section">
-      <div class="label">Lighting</div>
-      <div class="segmented segmented-2" role="group" aria-label="Lighting preset">
-        <button class="seg-btn active" type="button" data-light-preset="bright">Bright</button>
-        <button class="seg-btn" type="button" data-light-preset="soft">Soft</button>
+        <section class="section-block first">
+          <span class="label">Webcam</span>
+          <div class="btn-grid-2">
+            <button id="webcam-btn" class="btn btn-secondary btn-compact" type="button">
+              Start Webcam
+            </button>
+            <button id="calibrate-btn" class="btn btn-secondary btn-compact" type="button" disabled>
+              Calibrate
+            </button>
+          </div>
+
+          <div class="btn-grid-2">
+            <button id="mirror-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+              Mirror
+            </button>
+            <button id="preview-btn" class="mini-btn mini-btn-tall active" type="button" aria-pressed="true">
+              Preview
+            </button>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <span class="label">Motion</span>
+            <div class="segmented segmented-2 segmented-mini" role="group" aria-label="Idle sway toggle">
+              <button class="seg-btn seg-btn-mini active" type="button" data-sway-mode="on">On</button>
+              <button class="seg-btn seg-btn-mini" type="button" data-sway-mode="off">Off</button>
+            </div>
+          </div>
+          <p class="subtle-note">Idle Sway adds gentle breathing, torso follow-through, and subtle arm motion.</p>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="smoothing-slider">Smoothing</label>
+              <span id="smoothing-value" class="mono">40%</span>
+            </div>
+            <input id="smoothing-slider" class="slider" type="range" min="0" max="85" step="5" value="40" />
+          </div>
+        </section>
       </div>
-      <div class="slider-row">
-        <div class="slider-header">
-          <label class="slider-label" for="brightness-slider">Brightness</label>
-          <span id="brightness-value" class="mono">100%</span>
+
+      <!-- TAB 3: AUDIO -->
+      <div class="tab-pane" data-pane="audio" hidden>
+        <div class="card-header">
+          <div class="card-title-group">
+            <h1 class="card-title">Audio</h1>
+            <span id="audio-status" class="summary-pill live-pill mono">Off</span>
+          </div>
+          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
         </div>
-        <input
-          id="brightness-slider"
-          class="slider"
-          type="range"
-          min="0.50"
-          max="2.00"
-          step="0.05"
-          value="1.00"
-        />
-      </div>
-    </section>
 
-    <section class="section">
-      <div class="label">Background</div>
-      <div class="segmented" role="group" aria-label="Background mode">
-        <button class="seg-btn active" type="button" data-bg-mode="dark">Dark</button>
-        <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
-        <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
-        <button class="seg-btn" type="button" data-bg-mode="transparent">Alpha</button>
-      </div>
-    </section>
+        <section class="section-block first">
+          <span class="label">Microphone</span>
+          <div class="mic-row">
+            <button id="mic-btn" class="btn btn-secondary btn-compact mic-btn" type="button">
+              Start Mic
+            </button>
+            <div class="meter-track" title="Microphone level">
+              <div id="mic-meter-fill" class="meter-fill"></div>
+              <div id="mic-threshold-mark" class="meter-threshold" style="left: 4%;"></div>
+            </div>
+          </div>
 
-    <section class="section">
-      <div class="section-head">
-        <span class="label">OBS Overlay</span>
-        <span id="obs-status-pill" class="summary-pill">Waiting for OBS</span>
-      </div>
-      <button id="copy-obs-url-btn" class="btn btn-secondary btn-compact" type="button">
-        Copy OBS URL
-      </button>
-    </section>
+          <select id="mic-device-select" class="select" aria-label="Microphone input device" title="Microphone input device">
+            <option value="">Default Microphone</option>
+          </select>
+        </section>
 
-    <section class="section actions">
-      <div class="label">Camera</div>
-      <div class="segmented segmented-3" role="group" aria-label="Camera framing preset">
-        <button class="seg-btn active" type="button" data-camera-preset="bust">Bust</button>
-        <button class="seg-btn" type="button" data-camera-preset="closeup">Close-up</button>
-        <button class="seg-btn" type="button" data-camera-preset="full">Full</button>
+        <section class="section-block">
+          <span class="label">Voice Reaction</span>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="mic-threshold-slider">Threshold</label>
+              <span id="mic-threshold-value" class="mono">4%</span>
+            </div>
+            <input id="mic-threshold-slider" class="slider" type="range" min="1" max="25" step="1" value="4" />
+          </div>
+
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="mic-bounce-slider">Bounce</label>
+              <span id="mic-bounce-value" class="mono">100%</span>
+            </div>
+            <input id="mic-bounce-slider" class="slider" type="range" min="0" max="200" step="10" value="100" />
+          </div>
+        </section>
       </div>
-      <p class="hint">Drag to orbit · Scroll to zoom · <span class="kbd">H</span> to hide UI</p>
-    </section>
-  </aside>
-`;
+
+      <!-- TAB 4: SCENE & OBS -->
+      <div class="tab-pane" data-pane="scene" hidden>
+        <div class="card-header">
+          <div class="card-title-group">
+            <h1 class="card-title">Scene &amp; OBS</h1>
+          </div>
+          <button class="card-close-btn" type="button" data-close-card title="Collapse panel" aria-label="Collapse panel">×</button>
+        </div>
+
+        <section class="section-block first">
+          <span class="label">Lighting</span>
+          <div class="segmented segmented-2" role="group" aria-label="Lighting preset">
+            <button class="seg-btn active" type="button" data-light-preset="bright">Bright</button>
+            <button class="seg-btn" type="button" data-light-preset="soft">Soft</button>
+          </div>
+          <div class="slider-row">
+            <div class="slider-header">
+              <label class="slider-label" for="brightness-slider">Brightness</label>
+              <span id="brightness-value" class="mono">100%</span>
+            </div>
+            <input
+              id="brightness-slider"
+              class="slider"
+              type="range"
+              min="0.50"
+              max="2.00"
+              step="0.05"
+              value="1.00"
+            />
+          </div>
+        </section>
+
+        <section class="section-block">
+          <span class="label">Background</span>
+          <div class="bg-control-row">
+            <div class="segmented segmented-4" role="group" aria-label="Background mode">
+              <button class="seg-btn active" type="button" data-bg-mode="dark">Dark</button>
+              <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
+              <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
+              <button id="bg-image-btn" class="seg-btn" type="button" data-bg-mode="image">Image</button>
+            </div>
+            <button id="bg-image-clear" class="bg-clear-btn" type="button" title="Remove background image" aria-label="Remove background image" hidden>×</button>
+          </div>
+          <input id="bg-image-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
+        </section>
+
+        <section class="section-block">
+          <span class="label">Camera</span>
+          <div class="segmented segmented-3" role="group" aria-label="Camera framing preset">
+            <button class="seg-btn active" type="button" data-camera-preset="bust">Bust</button>
+            <button class="seg-btn" type="button" data-camera-preset="closeup">Close-up</button>
+            <button class="seg-btn" type="button" data-camera-preset="full">Full</button>
+          </div>
+        </section>
+
+        <section class="section-block">
+          <div class="section-head">
+            <span class="label">OBS Overlay</span>
+            <span id="obs-status-pill" class="summary-pill obs-pill">Waiting for OBS</span>
+          </div>
+          <button id="copy-obs-url-btn" class="btn btn-primary" type="button">
+            Copy OBS URL
+          </button>
+          <p class="subtle-note">
+            OBS Browser Source stays 100% transparent regardless of the preview background above.
+          </p>
+        </section>
+      </div>
+    </aside>
+  </div>
+  `;
 
   const viewport = document.querySelector<HTMLDivElement>('#viewport')!;
-  const panel = document.querySelector<HTMLElement>('#control-panel')!;
-  const showPanelBtn = document.querySelector<HTMLButtonElement>('#show-panel-btn')!;
-  const hidePanelBtn = document.querySelector<HTMLButtonElement>('#hide-panel-btn')!;
+  const uiShell = document.querySelector<HTMLDivElement>('#ui-shell')!;
+  const tabCard = document.querySelector<HTMLElement>('#tab-card')!;
+  const railButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-tab]')
+  );
+  const tabPanes = Array.from(
+    document.querySelectorAll<HTMLDivElement>('[data-pane]')
+  );
+  const closeCardButtons = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('[data-close-card]')
+  );
+  const hideUiBtn = document.querySelector<HTMLButtonElement>('#hide-ui-btn')!;
+  const showUiBtn = document.querySelector<HTMLButtonElement>('#show-ui-btn')!;
+
+  const helpTrigger = document.querySelector<HTMLButtonElement>('#help-trigger')!;
+  const tourCard = document.querySelector<HTMLDivElement>('#tour-card')!;
+  const tourStepBadge = document.querySelector<HTMLSpanElement>('#tour-step-badge')!;
+  const tourDots = Array.from(
+    document.querySelectorAll<HTMLSpanElement>('#tour-dots .tour-dot')
+  );
+  const tourTitle = document.querySelector<HTMLHeadingElement>('#tour-title')!;
+  const tourDesc = document.querySelector<HTMLParagraphElement>('#tour-desc')!;
+  const tourSkipBtn = document.querySelector<HTMLButtonElement>('#tour-skip-btn')!;
+  const tourBackBtn = document.querySelector<HTMLButtonElement>('#tour-back-btn')!;
+  const tourNextBtn = document.querySelector<HTMLButtonElement>('#tour-next-btn')!;
+
   const form = document.querySelector<HTMLFormElement>('#avatar-form')!;
   const usernameInput = document.querySelector<HTMLInputElement>('#username-input')!;
   const loadBtn = document.querySelector<HTMLButtonElement>('#load-btn')!;
   const recentAvatars = document.querySelector<HTMLDivElement>('#recent-avatars')!;
   const statusText = document.querySelector<HTMLParagraphElement>('#status-text')!;
-  const avatarInfo = document.querySelector<HTMLElement>('#avatar-info')!;
+  const avatarInfo = document.querySelector<HTMLDivElement>('#avatar-info')!;
   const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-name')!;
   const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
   const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
-  const infoGroups = document.querySelector<HTMLSpanElement>('#info-groups')!;
+  const r15Tip = document.querySelector<HTMLParagraphElement>('#r15-tip')!;
 
   const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
   const webcamVideo = document.querySelector<HTMLVideoElement>('#webcam-video')!;
@@ -553,6 +717,7 @@ function runControlMode(): void {
   const previewCloseBtn = document.querySelector<HTMLButtonElement>('#preview-close-btn')!;
 
   const trackingStatus = document.querySelector<HTMLSpanElement>('#tracking-status')!;
+  const audioStatus = document.querySelector<HTMLSpanElement>('#audio-status')!;
   const webcamBtn = document.querySelector<HTMLButtonElement>('#webcam-btn')!;
   const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
   const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
@@ -601,16 +766,6 @@ function runControlMode(): void {
   const neckSlider = document.querySelector<HTMLInputElement>('#neck-slider')!;
   const neckValue = document.querySelector<HTMLSpanElement>('#neck-value')!;
 
-  const headTestPill = document.querySelector<HTMLSpanElement>('#head-test-pill')!;
-  const testPausedNote = document.querySelector<HTMLParagraphElement>('#test-paused-note')!;
-  const resetHeadBtn = document.querySelector<HTMLButtonElement>('#reset-head-btn')!;
-  const yawSlider = document.querySelector<HTMLInputElement>('#yaw-slider')!;
-  const yawValue = document.querySelector<HTMLSpanElement>('#yaw-value')!;
-  const pitchSlider = document.querySelector<HTMLInputElement>('#pitch-slider')!;
-  const pitchValue = document.querySelector<HTMLSpanElement>('#pitch-value')!;
-  const rollSlider = document.querySelector<HTMLInputElement>('#roll-slider')!;
-  const rollValue = document.querySelector<HTMLSpanElement>('#roll-value')!;
-
   const lightButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-light-preset]')
   );
@@ -619,16 +774,26 @@ function runControlMode(): void {
   const bgButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-bg-mode]')
   );
-  const obsStatusPill = document.querySelector<HTMLSpanElement>('#obs-status-pill')!;
-  const copyObsUrlBtn = document.querySelector<HTMLButtonElement>('#copy-obs-url-btn')!;
+  const bgImageInput = document.querySelector<HTMLInputElement>('#bg-image-input')!;
+  const bgImageClearBtn = document.querySelector<HTMLButtonElement>('#bg-image-clear')!;
   const cameraPresetButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-camera-preset]')
+  );
+  const obsStatusPill = document.querySelector<HTMLSpanElement>('#obs-status-pill')!;
+  const copyObsUrlBtn = document.querySelector<HTMLButtonElement>('#copy-obs-url-btn')!;
+
+  const allSliders = Array.from(
+    document.querySelectorAll<HTMLInputElement>('input[type="range"].slider')
   );
 
   const appSettings = loadAppSettings();
   const viewer = new AvatarViewer(viewport);
   const faceTracker = new FaceTracker();
   const micTracker = new MicTracker();
+
+  let activeTab: TabId | null = 'avatar';
+  let uiHidden = false;
+  let activeTourIndex: number | null = null;
 
   let activeRig: AvatarRig | null = null;
   let activeFaceRig: ProceduralFaceRig | null = null;
@@ -638,8 +803,16 @@ function runControlMode(): void {
   let idleSwayEnabled = appSettings.idleSway;
   let showFaceBoxes = false;
   let activePinStep: 0 | 1 | 2 | 3 = 0;
-  let collectedPins: Partial<{ leftEye: FacePinPoint; rightEye: FacePinPoint; mouth: FacePinPoint }> = {};
-  let collectedIslandIds: Partial<{ leftEye: number[]; rightEye: number[]; mouth: number[] }> = {};
+  let collectedPins: Partial<{
+    leftEye: FacePinPoint;
+    rightEye: FacePinPoint;
+    mouth: FacePinPoint;
+  }> = {};
+  let collectedIslandIds: Partial<{
+    leftEye: number[];
+    rightEye: number[];
+    mouth: number[];
+  }> = {};
   let isDraggingUvPreview = false;
   let uvPreviewDragStart = { x: 0, y: 0 };
 
@@ -652,6 +825,9 @@ function runControlMode(): void {
   let activeGuideRadius = 0.85;
   let lightingPreset: LightingPreset = appSettings.lightingPreset;
   let brightness = appSettings.brightness;
+  let currentBgMode: BackgroundMode = appSettings.backgroundMode;
+  let bgImageUrl: string | null = loadBackgroundImage();
+  let bgImageObjectUrl: string | null = null;
   let guideEnabled = false;
   let previewEnabled = appSettings.previewEnabled;
   let isLoading = false;
@@ -660,11 +836,68 @@ function runControlMode(): void {
   let statePushTimer: number | null = null;
   let profileSaveTimer: number | null = null;
   let copyFeedbackTimer: number | null = null;
-
-  let manualYaw = 0;
-  let manualPitch = 0;
-  let manualRoll = 0;
   let smoothingRatio = appSettings.smoothing;
+
+  function setActiveTab(tab: TabId | null): void {
+    activeTab = tab;
+    tabCard.hidden = tab === null;
+
+    for (const btn of railButtons) {
+      const isSelected = tab !== null && btn.dataset.tab === tab;
+      btn.classList.toggle('active', isSelected);
+      btn.setAttribute('aria-pressed', String(isSelected));
+    }
+
+    for (const pane of tabPanes) {
+      pane.hidden = tab === null || pane.dataset.pane !== tab;
+    }
+  }
+
+  function clearTourHighlights(): void {
+    for (const btn of railButtons) {
+      btn.classList.remove('tour-highlight');
+    }
+  }
+
+  function renderTourStep(index: number): void {
+    const step = TOUR_STEPS[index];
+    if (!step) return;
+    activeTourIndex = index;
+
+    if (uiHidden) {
+      setUiVisible(true);
+    }
+    setActiveTab(step.openTab);
+
+    clearTourHighlights();
+    for (const btn of railButtons) {
+      if (btn.dataset.tab && step.highlightTabs.includes(btn.dataset.tab as TabId)) {
+        btn.classList.add('tour-highlight');
+      }
+    }
+
+    tourStepBadge.textContent = `Step ${index + 1} of ${TOUR_STEPS.length}`;
+    tourTitle.textContent = step.title;
+    tourDesc.textContent = step.description;
+
+    for (let i = 0; i < tourDots.length; i++) {
+      tourDots[i].classList.toggle('active', i === index);
+    }
+
+    tourBackBtn.hidden = index === 0;
+    tourNextBtn.textContent = index === TOUR_STEPS.length - 1 ? 'Done' : 'Next';
+    tourCard.hidden = false;
+  }
+
+  function closeTour(markDone = true): void {
+    activeTourIndex = null;
+    tourCard.hidden = true;
+    clearTourHighlights();
+    if (markDone && !appSettings.onboardingDone) {
+      appSettings.onboardingDone = true;
+      saveAppSettings(appSettings);
+    }
+  }
 
   function buildSyncStatePacket(): SyncStatePacket | null {
     if (!activeUsername || !activeRig) return null;
@@ -692,8 +925,8 @@ function runControlMode(): void {
     const connected = overlayCount > 0;
     obsStatusPill.textContent = connected
       ? overlayCount > 1
-        ? `OBS Connected (${overlayCount})`
-        : 'OBS Connected'
+        ? `Connected (${overlayCount})`
+        : 'Connected'
       : 'Waiting for OBS';
     obsStatusPill.classList.toggle('connected', connected);
     if (connected) {
@@ -801,38 +1034,68 @@ function runControlMode(): void {
   }
 
   function isPreviewVisibleNow(): boolean {
-    return faceTracker.isActive() && previewEnabled && !panel.hidden;
+    return faceTracker.isActive() && previewEnabled && !uiHidden;
   }
 
   function syncPreviewVisibility(): void {
     webcamPreview.hidden = !isPreviewVisibleNow();
   }
 
-  function syncManualTestState(): void {
-    const camActive = faceTracker.isActive();
-    yawSlider.disabled = camActive;
-    pitchSlider.disabled = camActive;
-    rollSlider.disabled = camActive;
-    resetHeadBtn.disabled = camActive;
-    testPausedNote.hidden = !camActive;
-    headTestPill.textContent = camActive ? 'Paused' : 'Manual';
-  }
-
-  function setPanelVisible(visible: boolean): void {
-    panel.hidden = !visible;
-    showPanelBtn.hidden = visible;
+  function setUiVisible(visible: boolean): void {
+    uiHidden = !visible;
+    uiShell.hidden = uiHidden;
+    helpTrigger.hidden = uiHidden;
+    showUiBtn.hidden = !uiHidden;
+    if (uiHidden && activeTourIndex !== null) {
+      tourCard.hidden = true;
+    } else if (!uiHidden && activeTourIndex !== null) {
+      tourCard.hidden = false;
+    }
     syncPreviewVisibility();
   }
 
+  function syncBgClearButton(): void {
+    bgImageClearBtn.hidden = !bgImageUrl;
+  }
+
   function setBackgroundMode(mode: BackgroundMode, persist = true): void {
-    viewer.setBackground(mode);
+    const effectiveMode: BackgroundMode =
+      mode === 'image' && !bgImageUrl ? 'dark' : mode;
+    currentBgMode = effectiveMode;
+    viewer.setBackground(effectiveMode);
     for (const btn of bgButtons) {
-      btn.classList.toggle('active', btn.dataset.bgMode === mode);
+      btn.classList.toggle('active', btn.dataset.bgMode === effectiveMode);
     }
+    syncBgClearButton();
     if (persist) {
-      appSettings.backgroundMode = mode;
+      appSettings.backgroundMode = effectiveMode;
       saveAppSettings(appSettings);
     }
+  }
+
+  function applyCustomBackgroundImage(url: string, isObjectUrl: boolean): void {
+    if (bgImageObjectUrl) {
+      URL.revokeObjectURL(bgImageObjectUrl);
+      bgImageObjectUrl = null;
+    }
+    if (isObjectUrl) {
+      bgImageObjectUrl = url;
+    }
+    bgImageUrl = url;
+    viewer.setBackgroundImage(url);
+    setBackgroundMode('image', true);
+  }
+
+  function clearCustomBackgroundImage(): void {
+    if (bgImageObjectUrl) {
+      URL.revokeObjectURL(bgImageObjectUrl);
+      bgImageObjectUrl = null;
+    }
+    bgImageUrl = null;
+    saveBackgroundImage(null);
+    viewer.setBackgroundImage(null);
+    bgImageInput.value = '';
+    setBackgroundMode('dark', true);
   }
 
   function setLightingMode(preset: LightingPreset, persist = true): void {
@@ -853,6 +1116,7 @@ function runControlMode(): void {
     viewer.setBrightness(brightness);
     brightnessSlider.value = brightness.toFixed(2);
     brightnessValue.textContent = `${Math.round(brightness * 100)}%`;
+    updateSliderFill(brightnessSlider);
     if (persist) {
       appSettings.brightness = brightness;
       saveAppSettings(appSettings);
@@ -1124,42 +1388,31 @@ function runControlMode(): void {
     viewer.updateNeckGuide(activeRig.getPivotPosition(), activeGuideRadius);
   }
 
-  function updateManualLabels(): void {
-    manualYaw = Number.parseFloat(yawSlider.value);
-    manualPitch = Number.parseFloat(pitchSlider.value);
-    manualRoll = Number.parseFloat(rollSlider.value);
-    yawValue.textContent = `${manualYaw}°`;
-    pitchValue.textContent = `${manualPitch}°`;
-    rollValue.textContent = `${manualRoll}°`;
-  }
-
-  function resetHeadRotationUI(): void {
-    yawSlider.value = '0';
-    pitchSlider.value = '0';
-    rollSlider.value = '0';
-    updateManualLabels();
-    activeRig?.resetHeadRotation();
-  }
-
   function updateTrackingStatusBadge(fps: number, delegate: 'GPU' | 'CPU' | null): void {
-    const camActive = faceTracker.isActive();
-    const micActive = micTracker.isActive();
-    if (camActive) {
+    if (faceTracker.isActive()) {
       const dev = delegate ?? '...';
       const fpsText = fps > 0 ? `${fps} FPS` : '...';
       trackingStatus.textContent = `${fpsText} · ${dev}`;
-    } else if (micActive) {
-      trackingStatus.textContent = 'Mic';
     } else {
       trackingStatus.textContent = 'Idle';
     }
   }
 
+  function updateAudioStatusBadge(): void {
+    const active = micTracker.isActive();
+    audioStatus.textContent = active ? 'Live' : 'Off';
+    audioStatus.classList.toggle('connected', active);
+  }
+
   // Apply persisted global app settings on startup
+  if (bgImageUrl) {
+    viewer.setBackgroundImage(bgImageUrl);
+  }
   setLightingMode(appSettings.lightingPreset, false);
   setBrightnessValue(appSettings.brightness, false);
   setBackgroundMode(appSettings.backgroundMode, false);
   syncSwayButtons(appSettings.idleSway);
+
   smoothingRatio = appSettings.smoothing;
   smoothingSlider.value = String(Math.round(smoothingRatio * 100));
   smoothingValue.textContent = `${Math.round(smoothingRatio * 100)}%`;
@@ -1191,10 +1444,16 @@ function runControlMode(): void {
   guideToggleBtn.setAttribute('aria-pressed', 'false');
   viewer.setNeckGuideEnabled(false);
 
+  for (const s of allSliders) {
+    updateSliderFill(s);
+  }
+
   if (appSettings.lastUsername) {
     usernameInput.value = appSettings.lastUsername;
   }
   renderRecentChips();
+  updateAudioStatusBadge();
+  setActiveTab('avatar');
 
   viewer.setOnCameraChange((_pose, fromUser) => {
     if (fromUser) {
@@ -1226,9 +1485,9 @@ function runControlMode(): void {
     }
 
     const pinning = activePinStep > 0;
-    const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : manualYaw;
-    const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : manualPitch;
-    const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : manualRoll;
+    const targetYawDeg = pinning ? 0 : faceState ? faceState.pose.yaw : 0;
+    const targetPitchDeg = pinning ? 0 : faceState ? faceState.pose.pitch : 0;
+    const targetRollDeg = pinning ? 0 : faceState ? faceState.pose.roll : 0;
     const effSmoothing = pinning ? 0.2 : smoothingRatio;
     const effSpeaking = pinning ? 0 : micReading.speaking;
     const effVoiceLevel = pinning ? 0 : micReading.voiceLevel;
@@ -1326,6 +1585,7 @@ function runControlMode(): void {
       activeRig.setNeckRatio(neckRatio);
       neckSlider.value = neckRatio.toFixed(2);
       neckValue.textContent = `${Math.round(neckRatio * 100)}%`;
+      updateSliderFill(neckSlider);
 
       const initialFaceEnabled = profile?.faceRigEnabled ?? true;
       syncFaceModeButtons(initialFaceEnabled);
@@ -1346,10 +1606,13 @@ function runControlMode(): void {
         const settings = faceRig.getSettings();
         faceIntensitySlider.value = settings.intensity.toFixed(2);
         faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
+        updateSliderFill(faceIntensitySlider);
         mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
         mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
+        updateSliderFill(mouthNarrowSlider);
         blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
         blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
+        updateSliderFill(blinkMinSlider);
         activeFaceRig = faceRig;
         syncUvPreviewVisibility();
         const initialAnchors = faceRig.getAnchors();
@@ -1359,16 +1622,14 @@ function runControlMode(): void {
         faceSection.hidden = true;
       }
 
-      resetHeadRotationUI();
+      activeRig.resetHeadRotation();
       syncRigUI();
-      syncManualTestState();
-
       rigSection.hidden = false;
 
       infoDisplayName.textContent = result.user.displayName;
       infoUsername.textContent = `@${result.user.name}`;
       infoType.textContent = result.avatarType;
-      infoGroups.textContent = String(result.groups.length);
+      r15Tip.hidden = result.avatarType.toUpperCase() !== 'R15';
       avatarInfo.hidden = false;
 
       usernameInput.value = result.user.name;
@@ -1388,6 +1649,48 @@ function runControlMode(): void {
     }
   }
 
+  // Tab rail navigation (clicking active tab collapses the card)
+  for (const btn of railButtons) {
+    btn.addEventListener('click', () => {
+      const tab = btn.dataset.tab as TabId | undefined;
+      if (!tab) return;
+      setActiveTab(activeTab === tab ? null : tab);
+    });
+  }
+
+  for (const btn of closeCardButtons) {
+    btn.addEventListener('click', () => setActiveTab(null));
+  }
+
+  hideUiBtn.addEventListener('click', () => setUiVisible(false));
+  showUiBtn.addEventListener('click', () => setUiVisible(true));
+
+  // Onboarding tour handlers
+  helpTrigger.addEventListener('click', () => {
+    if (activeTourIndex !== null) {
+      closeTour(true);
+    } else {
+      renderTourStep(0);
+    }
+  });
+
+  tourSkipBtn.addEventListener('click', () => closeTour(true));
+
+  tourBackBtn.addEventListener('click', () => {
+    if (activeTourIndex !== null && activeTourIndex > 0) {
+      renderTourStep(activeTourIndex - 1);
+    }
+  });
+
+  tourNextBtn.addEventListener('click', () => {
+    if (activeTourIndex === null) return;
+    if (activeTourIndex < TOUR_STEPS.length - 1) {
+      renderTourStep(activeTourIndex + 1);
+    } else {
+      closeTour(true);
+    }
+  });
+
   form.addEventListener('submit', (event) => {
     event.preventDefault();
     void loadAvatarByUsername(usernameInput.value);
@@ -1402,7 +1705,6 @@ function runControlMode(): void {
       webcamBtn.classList.remove('btn-active');
       calibrateBtn.disabled = true;
       syncPreviewVisibility();
-      syncManualTestState();
       updateTrackingStatusBadge(0, null);
       return;
     }
@@ -1418,7 +1720,6 @@ function runControlMode(): void {
       webcamBtn.classList.add('btn-active');
       calibrateBtn.disabled = false;
       syncPreviewVisibility();
-      syncManualTestState();
       updateTrackingStatusBadge(0, faceTracker.getState().delegate);
       setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
     } catch (err) {
@@ -1474,6 +1775,7 @@ function runControlMode(): void {
     const pct = Number.parseFloat(smoothingSlider.value);
     smoothingRatio = pct / 100;
     smoothingValue.textContent = `${pct}%`;
+    updateSliderFill(smoothingSlider);
     appSettings.smoothing = smoothingRatio;
     saveAppSettings(appSettings);
   });
@@ -1505,7 +1807,6 @@ function runControlMode(): void {
       if (foundSelected) {
         micDeviceSelect.value = selectedMicDeviceId;
       } else if (selectedMicDeviceId !== '' && devices.length > 0) {
-        // Real device list is available and the saved/active device was unplugged
         selectedMicDeviceId = '';
         micTracker.setSelectedDeviceId('');
         appSettings.micDeviceId = '';
@@ -1525,10 +1826,7 @@ function runControlMode(): void {
             setStatus(message, 'error');
             micBtn.textContent = 'Start Mic';
             micBtn.classList.remove('btn-active');
-            updateTrackingStatusBadge(
-              faceTracker.getState().fps,
-              faceTracker.getState().delegate
-            );
+            updateAudioStatusBadge();
           } finally {
             isSwitchingMic = false;
             micBtn.disabled = false;
@@ -1536,7 +1834,6 @@ function runControlMode(): void {
           }
         }
       } else {
-        // Pre-permission (devices empty) or default already selected
         micDeviceSelect.value = '';
       }
     } catch {
@@ -1557,10 +1854,7 @@ function runControlMode(): void {
       micTracker.stop();
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
-      updateTrackingStatusBadge(
-        faceTracker.getState().fps,
-        faceTracker.getState().delegate
-      );
+      updateAudioStatusBadge();
       return;
     }
 
@@ -1578,16 +1872,14 @@ function runControlMode(): void {
       }
       micBtn.textContent = 'Stop Mic';
       micBtn.classList.add('btn-active');
-      updateTrackingStatusBadge(
-        faceTracker.getState().fps,
-        faceTracker.getState().delegate
-      );
+      updateAudioStatusBadge();
       await refreshMicDevices(false);
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Failed to start microphone.';
       setStatus(message, 'error');
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
+      updateAudioStatusBadge();
     } finally {
       isSwitchingMic = false;
       micBtn.disabled = false;
@@ -1622,10 +1914,7 @@ function runControlMode(): void {
       micTracker.stop();
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
-      updateTrackingStatusBadge(
-        faceTracker.getState().fps,
-        faceTracker.getState().delegate
-      );
+      updateAudioStatusBadge();
     } finally {
       isSwitchingMic = false;
       micBtn.disabled = false;
@@ -1639,6 +1928,7 @@ function runControlMode(): void {
     micTracker.setThreshold(val);
     micThresholdValue.textContent = `${pct}%`;
     micThresholdMark.style.left = `${pct}%`;
+    updateSliderFill(micThresholdSlider);
     appSettings.micThreshold = val;
     saveAppSettings(appSettings);
   });
@@ -1648,6 +1938,7 @@ function runControlMode(): void {
     const val = pct / 100;
     micTracker.setGain(val);
     micBounceValue.textContent = `${pct}%`;
+    updateSliderFill(micBounceSlider);
     appSettings.micBounce = val;
     saveAppSettings(appSettings);
   });
@@ -1758,6 +2049,7 @@ function runControlMode(): void {
   faceIntensitySlider.addEventListener('input', () => {
     const val = Number.parseFloat(faceIntensitySlider.value);
     faceIntensityValue.textContent = `${Math.round(val * 100)}%`;
+    updateSliderFill(faceIntensitySlider);
     activeFaceRig?.setIntensity(val);
     scheduleSyncState(80);
   });
@@ -1765,6 +2057,7 @@ function runControlMode(): void {
   mouthNarrowSlider.addEventListener('input', () => {
     const val = Number.parseFloat(mouthNarrowSlider.value);
     mouthNarrowValue.textContent = `${Math.round(val * 100)}%`;
+    updateSliderFill(mouthNarrowSlider);
     activeFaceRig?.setRestNarrow(val);
     scheduleSyncState(80);
   });
@@ -1772,6 +2065,7 @@ function runControlMode(): void {
   blinkMinSlider.addEventListener('input', () => {
     const val = Number.parseFloat(blinkMinSlider.value);
     blinkMinValue.textContent = `${Math.round(val * 100)}%`;
+    updateSliderFill(blinkMinSlider);
     activeFaceRig?.setBlinkMinScale(val);
     scheduleSyncState(80);
   });
@@ -1817,17 +2111,13 @@ function runControlMode(): void {
   neckSlider.addEventListener('input', () => {
     const ratio = Number.parseFloat(neckSlider.value);
     neckValue.textContent = `${Math.round(ratio * 100)}%`;
+    updateSliderFill(neckSlider);
     if (!activeRig) return;
     activeRig.setNeckRatio(ratio);
     syncRigUI();
     scheduleSaveAvatarProfile(150);
     scheduleSyncState(80);
   });
-
-  yawSlider.addEventListener('input', updateManualLabels);
-  pitchSlider.addEventListener('input', updateManualLabels);
-  rollSlider.addEventListener('input', updateManualLabels);
-  resetHeadBtn.addEventListener('click', resetHeadRotationUI);
 
   for (const btn of lightButtons) {
     btn.addEventListener('click', () => {
@@ -1845,9 +2135,44 @@ function runControlMode(): void {
   for (const btn of bgButtons) {
     btn.addEventListener('click', () => {
       const mode = btn.dataset.bgMode as BackgroundMode | undefined;
-      if (mode) setBackgroundMode(mode, true);
+      if (!mode) return;
+      if (mode === 'image') {
+        if (!bgImageUrl || currentBgMode === 'image') {
+          bgImageInput.click();
+        } else {
+          setBackgroundMode('image', true);
+        }
+        return;
+      }
+      setBackgroundMode(mode, true);
     });
   }
+
+  bgImageInput.addEventListener('change', () => {
+    const file = bgImageInput.files?.[0];
+    if (!file) return;
+
+    if (file.size <= MAX_PERSISTED_BG_BYTES) {
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          saveBackgroundImage(reader.result);
+          applyCustomBackgroundImage(reader.result, false);
+        }
+      };
+      reader.readAsDataURL(file);
+    } else {
+      // Large GIF/image: render directly via object URL for smooth playback
+      saveBackgroundImage(null);
+      const objUrl = URL.createObjectURL(file);
+      applyCustomBackgroundImage(objUrl, true);
+    }
+    bgImageInput.value = '';
+  });
+
+  bgImageClearBtn.addEventListener('click', () => {
+    clearCustomBackgroundImage();
+  });
 
   copyObsUrlBtn.addEventListener('click', () => {
     const overlayUrl = `${window.location.origin}/?overlay=1`;
@@ -1880,28 +2205,39 @@ function runControlMode(): void {
     });
   }
 
-  hidePanelBtn.addEventListener('click', () => setPanelVisible(false));
-  showPanelBtn.addEventListener('click', () => setPanelVisible(true));
-
   window.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape' && activePinStep > 0) {
-      cancelPinFace();
-      return;
+    if (event.key === 'Escape') {
+      if (activePinStep > 0) {
+        cancelPinFace();
+        return;
+      }
+      if (activeTourIndex !== null) {
+        closeTour(true);
+        return;
+      }
     }
+
     const target = event.target as HTMLElement | null;
     if (
       target &&
-      (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT' ||
+        target.isContentEditable)
     ) {
       return;
     }
     if (event.key.toLowerCase() === 'h' && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      setPanelVisible(panel.hidden);
+      setUiVisible(uiHidden);
     }
   });
 
   window.addEventListener('beforeunload', () => {
     navigator.mediaDevices?.removeEventListener?.('devicechange', handleMediaDeviceChange);
+    if (bgImageObjectUrl) {
+      URL.revokeObjectURL(bgImageObjectUrl);
+      bgImageObjectUrl = null;
+    }
     cancelPinFace();
     controlSync.dispose();
     activeFaceRig?.dispose();
@@ -1909,6 +2245,11 @@ function runControlMode(): void {
     micTracker.stop();
     viewer.dispose();
   });
+
+  // Auto-start the onboarding tour on first visit
+  if (!appSettings.onboardingDone) {
+    renderTourStep(0);
+  }
 
   // Auto-load the last used avatar on startup
   if (appSettings.lastUsername) {

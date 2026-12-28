@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'transparent';
+export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'image' | 'transparent';
 export type LightingPreset = 'bright' | 'soft';
 export type CameraPreset = 'bust' | 'closeup' | 'full';
 
@@ -62,8 +62,8 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
   },
 };
 
-const BG_HEX: Record<Exclude<BackgroundMode, 'transparent'>, number> = {
-  dark: 0x111215,
+const BG_HEX: Record<Exclude<BackgroundMode, 'transparent' | 'image'>, number> = {
+  dark: 0x0b1120,
   green: 0x00ff00,
   magenta: 0xff00ff,
 };
@@ -107,9 +107,9 @@ function createNeckGuide(): THREE.Group {
   }
   const ringGeo = new THREE.BufferGeometry().setFromPoints(ringPoints);
   const ringMat = new THREE.LineBasicMaterial({
-    color: 0x60a5fa,
+    color: 0xfacc15,
     transparent: true,
-    opacity: 0.75,
+    opacity: 0.85,
     depthTest: false,
   });
   const ring = new THREE.LineLoop(ringGeo, ringMat);
@@ -124,9 +124,9 @@ function createNeckGuide(): THREE.Group {
     new THREE.Vector3(0, 0, 1.15),
   ]);
   const crossMat = new THREE.LineBasicMaterial({
-    color: 0x60a5fa,
+    color: 0xfacc15,
     transparent: true,
-    opacity: 0.4,
+    opacity: 0.45,
     depthTest: false,
   });
   const cross = new THREE.LineSegments(crossGeo, crossMat);
@@ -155,6 +155,7 @@ export class AvatarViewer {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private readonly marqueeEl: HTMLDivElement;
+  private readonly bgImageEl: HTMLImageElement;
 
   private lightingPreset: LightingPreset = 'bright';
   private brightness = 1.0;
@@ -205,6 +206,12 @@ export class AvatarViewer {
     // Keep neutral-cool whites crisp and prevent chroma/dark backgrounds from shifting
     this.renderer.toneMapping = THREE.NoToneMapping;
 
+    this.bgImageEl = document.createElement('img');
+    this.bgImageEl.className = 'viewport-bg-img';
+    this.bgImageEl.alt = '';
+    this.bgImageEl.hidden = true;
+    this.container.appendChild(this.bgImageEl);
+
     this.container.appendChild(this.renderer.domElement);
 
     this.marqueeEl = document.createElement('div');
@@ -242,8 +249,8 @@ export class AvatarViewer {
 
     this.applyLighting();
 
-    // Subtle ground grid (hidden in chroma/transparent modes)
-    this.gridHelper = new THREE.GridHelper(12, 12, 0x2f3340, 0x1e2028);
+    // Subtle matte navy ground grid (hidden in chroma/image/transparent modes)
+    this.gridHelper = new THREE.GridHelper(12, 12, 0x24324f, 0x162038);
     this.gridHelper.position.y = 0;
     this.scene.add(this.gridHelper);
 
@@ -276,7 +283,7 @@ export class AvatarViewer {
   private syncNeckGuideVisibility(): void {
     this.neckGuideGroup.visible =
       this.neckGuideEnabled &&
-      this.backgroundMode === 'dark' &&
+      this.backgroundMode !== 'transparent' &&
       this.avatarRoot !== null;
   }
 
@@ -438,16 +445,28 @@ export class AvatarViewer {
     this.setCameraPreset('bust');
   }
 
+  public setBackgroundImage(url: string | null): void {
+    if (url) {
+      this.bgImageEl.src = url;
+      this.bgImageEl.hidden = this.backgroundMode !== 'image';
+    } else {
+      this.bgImageEl.removeAttribute('src');
+      this.bgImageEl.hidden = true;
+    }
+  }
+
   public setBackground(mode: BackgroundMode): void {
     this.backgroundMode = mode;
-    if (mode === 'transparent') {
+    if (mode === 'transparent' || mode === 'image') {
       this.renderer.setClearColor(0x000000, 0);
-      this.container.dataset.bg = 'transparent';
+      this.container.dataset.bg = mode;
       this.gridHelper.visible = false;
+      this.bgImageEl.hidden = mode !== 'image' || !this.bgImageEl.getAttribute('src');
     } else {
       this.renderer.setClearColor(BG_HEX[mode], 1);
       this.container.dataset.bg = mode;
       this.gridHelper.visible = mode === 'dark';
+      this.bgImageEl.hidden = true;
     }
     this.syncNeckGuideVisibility();
   }
@@ -603,6 +622,7 @@ export class AvatarViewer {
     this.renderer.domElement.removeEventListener('pointerup', this.handlePointerUp);
     this.renderer.domElement.removeEventListener('pointercancel', this.handlePointerCancel);
     this.marqueeEl.remove();
+    this.bgImageEl.remove();
     if (this.avatarRoot) {
       this.scene.remove(this.avatarRoot);
       disposeObject3D(this.avatarRoot);
