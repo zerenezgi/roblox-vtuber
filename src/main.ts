@@ -608,6 +608,9 @@ function runControlMode(): void {
                 <button id="show-boxes-btn" class="mini-btn mini-btn-tall" type="button" aria-pressed="false">
                   Show Boxes
                 </button>
+                <button id="reset-face-btn" class="mini-btn mini-btn-tall" type="button" disabled>
+                  Reset
+                </button>
               </div>
               <div class="section-head">
                 <span class="subtle-note">Mode</span>
@@ -949,6 +952,7 @@ function runControlMode(): void {
   const faceSettingsDetails = document.querySelector<HTMLDetailsElement>('#face-settings-details')!;
   const pinFaceBtn = document.querySelector<HTMLButtonElement>('#pin-face-btn')!;
   const showBoxesBtn = document.querySelector<HTMLButtonElement>('#show-boxes-btn')!;
+  const resetFaceBtn = document.querySelector<HTMLButtonElement>('#reset-face-btn')!;
   const faceModeLabel = document.querySelector<HTMLSpanElement>('#face-mode-label')!;
   const faceUvPreviewWrap = document.querySelector<HTMLDivElement>('#face-uv-preview-wrap')!;
   const faceUvPreviewCanvas = document.querySelector<HTMLCanvasElement>('#face-uv-preview')!;
@@ -1411,6 +1415,21 @@ function runControlMode(): void {
     } else {
       faceSourcePill.textContent = 'Default';
     }
+    resetFaceBtn.disabled = source !== 'saved';
+  }
+
+  function syncFaceModeLabel(): void {
+    if (!activeFaceRig) {
+      faceModeLabel.textContent = '—';
+      return;
+    }
+    const rigMode = activeFaceRig.getMode();
+    faceModeLabel.textContent =
+      rigMode === '3d-islands'
+        ? activeFaceRig.usesOverlayShellMouth()
+          ? 'Hybrid (3D + 2D Lips)'
+          : '3D Island Scale'
+        : '2D Canvas Scale';
   }
 
   function syncUvPreviewVisibility(): void {
@@ -2071,13 +2090,6 @@ function runControlMode(): void {
         faceRig.setEnabled(initialFaceEnabled);
         faceRig.setPreviewCanvas(faceUvPreviewCanvas);
         faceRig.setShowBoxes(showFaceBoxes);
-        const rigMode = faceRig.getMode();
-        faceModeLabel.textContent =
-          rigMode === '3d-islands'
-            ? faceRig.usesOverlayShellMouth()
-              ? 'Hybrid (3D + 2D Lips)'
-              : '3D Island Scale'
-            : '2D Canvas Scale';
         const settings = faceRig.getSettings();
         faceIntensitySlider.value = settings.intensity.toFixed(2);
         faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
@@ -2089,6 +2101,7 @@ function runControlMode(): void {
         blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
         updateSliderFill(blinkMinSlider);
         activeFaceRig = faceRig;
+        syncFaceModeLabel();
         syncUvPreviewVisibility();
         const initialAnchors = faceRig.getAnchors();
         updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
@@ -2452,6 +2465,20 @@ function runControlMode(): void {
 
   showBoxesBtn.addEventListener('click', () => {
     setShowFaceBoxes(!showFaceBoxes);
+  });
+
+  resetFaceBtn.addEventListener('click', () => {
+    if (!activeFaceRig) return;
+    if (activePinStep > 0) {
+      cancelPinFace();
+    }
+    const nextAnchors = activeFaceRig.resetToAuto();
+    syncFaceModeLabel();
+    updateFaceSourcePill(nextAnchors ? nextAnchors.source : 'auto');
+    syncUvPreviewVisibility();
+    pushSyncStateImmediate();
+    activeFaceRig.triggerTestBlink();
+    setStatus('Face settings reset to Auto.', 'ok');
   });
 
   function previewEventToCanvasCoords(event: PointerEvent): { x: number; y: number } {

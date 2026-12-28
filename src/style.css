@@ -484,6 +484,11 @@ body.overlay-mode .viewport-bg-img {
   color: var(--text);
 }
 
+.mini-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .mini-btn.active {
   background: var(--cta);
   border-color: var(--cta);

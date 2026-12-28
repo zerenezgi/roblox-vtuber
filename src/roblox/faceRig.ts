@@ -248,6 +248,7 @@ export class ProceduralFaceRig {
     mouthIds: [],
     source: 'default',
   };
+  private readonly autoIslandAssignment: IslandAssignment | null = null;
   private mouthBaseZ = 0;
 
   // --- Transparent overlay-shell mouth canvas (layered UGC heads) ---
@@ -504,6 +505,15 @@ export class ProceduralFaceRig {
         mesh.userData.ignorePick = true;
         this.islandMeshes.set(isl.id, mesh);
       }
+
+      this.autoIslandAssignment = autoClassified
+        ? {
+            leftIds: [...autoClassified.leftIds],
+            rightIds: [...autoClassified.rightIds],
+            mouthIds: [...autoClassified.mouthIds],
+            source: autoClassified.source,
+          }
+        : null;
 
       if (hasSavedIslands) {
         this.islandAssignment = {
@@ -1513,6 +1523,93 @@ export class ProceduralFaceRig {
     }
     this.onAnchorsChanged?.(this.getAnchors()!);
     return this.getAnchors()!;
+  }
+
+  public resetToAuto(): FaceAnchors | null {
+    // Clear saved Pin Face fields for this username while keeping slider preferences
+    const existing = readStoredData(this.username);
+    if (existing) {
+      delete existing.leftEye;
+      delete existing.rightEye;
+      delete existing.mouth;
+      delete existing.leftIslandIds;
+      delete existing.rightIslandIds;
+      delete existing.mouthIslandIds;
+      delete existing.overlayMouthPin;
+      const hasSettings =
+        existing.intensity !== undefined ||
+        existing.restNarrow !== undefined ||
+        existing.blinkMinScale !== undefined;
+      if (hasSettings) {
+        writeStoredData(this.username, existing);
+      } else {
+        try {
+          window.localStorage.removeItem(storageKey(this.username));
+        } catch {
+          // Ignore storage errors
+        }
+      }
+    }
+
+    if (this.mode === '3d-islands') {
+      const baseAuto = this.autoIslandAssignment;
+      this.islandAssignment = baseAuto
+        ? {
+            leftIds: [...baseAuto.leftIds],
+            rightIds: [...baseAuto.rightIds],
+            mouthIds: [...baseAuto.mouthIds],
+            source: baseAuto.source,
+          }
+        : { leftIds: [], rightIds: [], mouthIds: [], source: 'auto' };
+
+      this.overlayMouthPin = null;
+      this.overlayPendingDetect = true;
+      this.rebuildIslandPivots();
+
+      if (this.usesOverlayShellMouth()) {
+        if (!this.overlayOrigMap) {
+          this.initOverlayMouth(null);
+        } else if (this.overlayTextureReady) {
+          this.overlayMouthBox = this.detectOverlayMouthBox();
+          this.overlayPendingDetect = false;
+          this.overlayLastRenderSig = '';
+          this.rebuildInnerHeadMouthMask();
+        }
+      } else {
+        this.restoreOverlayMouthNeutral();
+        this.disposeInnerHeadMouthMask();
+      }
+
+      this.anchors = this.buildAnchorsFromIslands(this.islandAssignment.source);
+      const next = this.getAnchors();
+      if (next) this.onAnchorsChanged?.(next);
+      return next;
+    }
+
+    // 2D Canvas mode: re-run auto-detection immediately if texture is ready
+    if (this.textureReady) {
+      const skin = this.sampleSkinMedianInFrontRect();
+      if (skin) {
+        this.anchors = this.detectAnchorsInFrontRect(
+          skin.skinR,
+          skin.skinG,
+          skin.skinB,
+          skin.skinLuma
+        );
+        this.buildBoxesFromAnchors();
+      }
+      this.pendingAutoDetect = false;
+      this.pendingBoxBuild = false;
+      this.lastRenderSig = '';
+    } else {
+      this.anchors = null;
+      this.pendingAutoDetect = true;
+      this.pendingBoxBuild = true;
+    }
+
+    const next = this.getAnchors();
+    if (next) this.onAnchorsChanged?.(next);
+    return next;
   }
 
   public getAnimationState(): { blinkL: number; blinkR: number; mouthOpen: number } {

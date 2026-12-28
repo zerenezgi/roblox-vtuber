@@ -340,20 +340,51 @@ export class AvatarRig {
       let targetRightZ = 0;
 
       if (this.swayBlend > 0) {
-        this.armSwingPhase += clampedDt * (1.15 + this.armSpeechBoost * 1.45);
-        // Gentle ±4.7° idle forward-back swing, subtly enlivened while speaking
-        const swingAmp = (0.082 + this.armSpeechBoost * 0.045) * this.swayBlend;
-        targetLeftX = Math.sin(this.armSwingPhase) * swingAmp;
-        // Slight counter-phase so arms drift gently opposite each other like Roblox idle
-        targetRightX = Math.sin(this.armSwingPhase + Math.PI * 0.9) * swingAmp;
+        this.armSwingPhase += clampedDt * (1.35 + this.armSpeechBoost * 1.9);
+        // Visible ±11° idle forward-back swing, enlivened up to ~±18° while speaking
+        const swingAmp = (0.19 + this.armSpeechBoost * 0.12) * this.swayBlend;
+        const yawArmX =
+          THREE.MathUtils.clamp(
+            THREE.MathUtils.degToRad(this.bodyFollowDeg.yaw) * 0.22,
+            -0.11,
+            0.11
+          ) * this.swayBlend;
+        const speechLiftX =
+          -this.armSpeechBoost *
+          0.06 *
+          (0.5 + 0.5 * Math.sin(this.speechPhase * 0.8)) *
+          this.swayBlend;
 
-        // Minimal outward breathing spread (~0° to 1.8°) in sync with chest breath
-        const breathOut = (0.5 + 0.5 * breath) * 0.031 * this.swayBlend;
-        targetLeftZ = breathOut;
-        targetRightZ = -breathOut;
+        targetLeftX =
+          Math.sin(this.armSwingPhase) * swingAmp + yawArmX + speechLiftX;
+        // Slight counter-phase so arms drift naturally opposite each other
+        targetRightX =
+          Math.sin(this.armSwingPhase + Math.PI * 0.9) * swingAmp -
+          yawArmX +
+          speechLiftX;
+
+        // Outward breathing + speaking + head-roll arc (clamped strictly outward so zero torso clipping)
+        const breathOut = (0.5 + 0.5 * breath) * 0.075 * this.swayBlend;
+        const speechOut =
+          this.armSpeechBoost *
+          (0.045 + 0.03 * Math.max(0, Math.sin(this.speechPhase * 0.7))) *
+          this.swayBlend;
+        const rollRad = THREE.MathUtils.degToRad(this.bodyFollowDeg.roll);
+        const leftOut = THREE.MathUtils.clamp(
+          breathOut + speechOut + Math.max(0, rollRad * 0.18) * this.swayBlend,
+          0,
+          0.24
+        );
+        const rightOut = THREE.MathUtils.clamp(
+          breathOut + speechOut + Math.max(0, -rollRad * 0.18) * this.swayBlend,
+          0,
+          0.24
+        );
+        targetLeftZ = leftOut;
+        targetRightZ = -rightOut;
       }
 
-      const armAlpha = 1 - Math.exp(-8 * clampedDt);
+      const armAlpha = 1 - Math.exp(-9.5 * clampedDt);
       this.leftArmRot.x += (targetLeftX - this.leftArmRot.x) * armAlpha;
       this.leftArmRot.z += (targetLeftZ - this.leftArmRot.z) * armAlpha;
       this.rightArmRot.x += (targetRightX - this.rightArmRot.x) * armAlpha;
