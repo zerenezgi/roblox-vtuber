@@ -262,7 +262,11 @@ export class ProceduralFaceRig {
   private overlayFlipY = true;
   private readonly overlayFrontUvMin = new THREE.Vector2(0, 0);
   private readonly overlayFrontUvMax = new THREE.Vector2(1, 1);
+  private readonly overlayMouthUvMin = new THREE.Vector2(0, 0);
+  private readonly overlayMouthUvMax = new THREE.Vector2(1, 1);
+  private hasOverlayMouthUv = false;
   private overlayFrontUvRect: PixelRect | null = null;
+  private overlayMouthSearchRect: PixelRect | null = null;
   private overlayMouthPin: FacePinPoint | null = null;
   private overlayMouthBox: FeatureBox2D | null = null;
   private overlayTextureReady = false;
@@ -551,11 +555,13 @@ export class ProceduralFaceRig {
     const headW = headBase.size.x;
     const headH = headBase.size.y;
 
-    // 1. Mouth: largest lower-center front candidate
+    // 1. Mouth: largest centered lower front candidate (excludes off-center beauty marks/accents)
     const mouthCands = frontCandidates
       .filter(
         (c) =>
-          Math.abs(c.center.x - headCx) < 0.16 * headW &&
+          Math.abs(c.center.x - headCx) < 0.08 * headW &&
+          c.box.min.x <= headCx + 0.025 * headW &&
+          c.box.max.x >= headCx - 0.025 * headW &&
           c.center.y < headCy - 0.08 * headH
       )
       .sort((a, b) => b.triCount - a.triCount);
@@ -1632,6 +1638,7 @@ export class ProceduralFaceRig {
       }
     } else {
       this.lastRenderSig = '';
+      this.overlayLastRenderSig = '';
     }
   }
 
@@ -1641,6 +1648,7 @@ export class ProceduralFaceRig {
       for (const wire of this.debugWireframes) {
         wire.visible = show;
       }
+      this.overlayLastRenderSig = '';
     } else {
       this.lastRenderSig = '';
     }
@@ -1656,6 +1664,7 @@ export class ProceduralFaceRig {
       }
     } else {
       this.lastRenderSig = '';
+      this.overlayLastRenderSig = '';
     }
   }
 
@@ -1667,6 +1676,7 @@ export class ProceduralFaceRig {
   public setRestNarrow(value: number, persist = true): void {
     this.restNarrow = THREE.MathUtils.clamp(value, 0, 1.0);
     this.lastRenderSig = '';
+    this.overlayLastRenderSig = '';
     if (persist) this.persistState();
   }
 
@@ -1883,16 +1893,43 @@ export class ProceduralFaceRig {
     let maxV = -Infinity;
     let frontCount = 0;
 
+    let mMinU = Infinity;
+    let mMaxU = -Infinity;
+    let mMinV = Infinity;
+    let mMaxV = -Infinity;
+    let mouthCount = 0;
+
     if (posAttr && normAttr && uvAttr) {
       for (let i = 0; i < posAttr.count; i++) {
-        if (normAttr.getZ(i) > 0.3 && posAttr.getZ(i) > this.headCenter.z) {
-          const u = uvAttr.getX(i);
-          const v = uvAttr.getY(i);
+        const nz = normAttr.getZ(i);
+        const x = posAttr.getX(i);
+        const y = posAttr.getY(i);
+        const z = posAttr.getZ(i);
+        const u = uvAttr.getX(i);
+        const v = uvAttr.getY(i);
+        const uvInBounds = u >= 0 && u <= 1 && v >= 0 && v <= 1;
+
+        if (nz > 0.3 && z > this.headCenter.z && uvInBounds) {
           if (u < minU) minU = u;
           if (u > maxU) maxU = u;
           if (v < minV) minV = v;
           if (v > maxV) maxV = v;
           frontCount++;
+        }
+
+        if (
+          nz > 0.35 &&
+          z > this.headCenter.z &&
+          Math.abs(x - this.headCenter.x) <= this.headSize.x * 0.28 &&
+          y >= this.headBox.min.y + this.headSize.y * 0.08 &&
+          y <= this.headCenter.y - this.headSize.y * 0.04 &&
+          uvInBounds
+        ) {
+          if (u < mMinU) mMinU = u;
+          if (u > mMaxU) mMaxU = u;
+          if (v < mMinV) mMinV = v;
+          if (v > mMaxV) mMaxV = v;
+          mouthCount++;
         }
       }
     }
@@ -1905,6 +1942,7 @@ export class ProceduralFaceRig {
       for (let i = 0; i < uvAttr.count; i++) {
         const u = uvAttr.getX(i);
         const v = uvAttr.getY(i);
+        if (u < 0 || u > 1 || v < 0 || v > 1) continue;
         if (u < minU) minU = u;
         if (u > maxU) maxU = u;
         if (v < minV) minV = v;
@@ -1915,6 +1953,14 @@ export class ProceduralFaceRig {
     if (Number.isFinite(minU) && maxU > minU && maxV > minV) {
       this.overlayFrontUvMin.set(minU, minV);
       this.overlayFrontUvMax.set(maxU, maxV);
+    }
+
+    if (mouthCount >= 4 && Number.isFinite(mMinU) && mMaxU > mMinU && mMaxV > mMinV) {
+      this.overlayMouthUvMin.set(mMinU, mMinV);
+      this.overlayMouthUvMax.set(mMaxU, mMaxV);
+      this.hasOverlayMouthUv = true;
+    } else {
+      this.hasOverlayMouthUv = false;
     }
 
     const isArray = Array.isArray(mesh.material);
@@ -2057,6 +2103,32 @@ export class ProceduralFaceRig {
       w: Math.max(1, maxX - minX + 1),
       h: Math.max(1, maxY - minY + 1),
     };
+
+    if (this.hasOverlayMouthUv) {
+      const mp1 = this.overlayUvToPx({
+        u: this.overlayMouthUvMin.x,
+        v: this.overlayMouthUvMin.y,
+      });
+      const mp2 = this.overlayUvToPx({
+        u: this.overlayMouthUvMax.x,
+        v: this.overlayMouthUvMax.y,
+      });
+      const mMinX = Math.max(0, Math.min(mp1.px, mp2.px));
+      const mMaxX = Math.min(w - 1, Math.max(mp1.px, mp2.px));
+      const mMinY = Math.max(0, Math.min(mp1.py, mp2.py));
+      const mMaxY = Math.min(h - 1, Math.max(mp1.py, mp2.py));
+      this.overlayMouthSearchRect = {
+        minX: mMinX,
+        maxX: mMaxX,
+        minY: mMinY,
+        maxY: mMaxY,
+        w: Math.max(1, mMaxX - mMinX + 1),
+        h: Math.max(1, mMaxY - mMinY + 1),
+      };
+    } else {
+      this.overlayMouthSearchRect = null;
+    }
+
     this.overlayTextureReady = true;
     return true;
   }
@@ -2104,6 +2176,14 @@ export class ProceduralFaceRig {
       maxX = Math.min(rect.maxX, pt.px + winHalfX);
       minY = Math.max(rect.minY, pt.py - winHalfY);
       maxY = Math.min(rect.maxY, pt.py + winHalfY);
+    } else if (this.overlayMouthSearchRect) {
+      const sRect = this.overlayMouthSearchRect;
+      minX = sRect.minX;
+      maxX = sRect.maxX;
+      minY = sRect.minY;
+      maxY = sRect.maxY;
+      targetX = Math.floor((minX + maxX) * 0.5);
+      targetY = Math.floor((minY + maxY) * 0.5);
     }
 
     const isOpaqueLip = (x: number, y: number): boolean =>
@@ -2254,6 +2334,7 @@ export class ProceduralFaceRig {
             ready: true,
             size: [this.overlayTexW, this.overlayTexH],
             frontUvRect: this.overlayFrontUvRect,
+            mouthSearchRect: this.overlayMouthSearchRect,
             box: this.overlayMouthBox,
             pinned: this.overlayMouthPin !== null,
           });
@@ -2283,14 +2364,14 @@ export class ProceduralFaceRig {
     ) {
       return;
     }
-    if (this.overlayLastRenderSig === '1.000') return;
-    this.overlayLastRenderSig = '1.000';
+    if (this.overlayLastRenderSig === '1.000|0') return;
+    this.overlayLastRenderSig = '1.000|0';
     this.overlayWorkCtx.clearRect(0, 0, this.overlayTexW, this.overlayTexH);
     this.overlayWorkCtx.drawImage(this.overlayOrigCanvas, 0, 0);
     this.overlayCanvasTexture.needsUpdate = true;
   }
 
-  private renderOverlayMouthCanvas(mouthScale: number): void {
+  private renderOverlayMouthCanvas(mouthScale: number, drawDebug = false): void {
     if (
       !this.overlayTextureReady ||
       !this.overlayWorkCtx ||
@@ -2301,7 +2382,7 @@ export class ProceduralFaceRig {
       return;
     }
 
-    const sig = mouthScale.toFixed(3);
+    const sig = `${mouthScale.toFixed(3)}|${drawDebug ? 1 : 0}`;
     if (sig === this.overlayLastRenderSig) return;
     this.overlayLastRenderSig = sig;
 
@@ -2333,6 +2414,19 @@ export class ProceduralFaceRig {
         const dstX = box.x + box.w * 0.5 - dstW * 0.5;
         ctx.drawImage(orig, box.x, box.y, box.w, box.h, dstX, box.y, dstW, box.h);
       }
+    }
+
+    if (drawDebug) {
+      ctx.save();
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(
+        box.x + 0.5,
+        box.y + 0.5,
+        Math.max(1, box.w - 1),
+        Math.max(1, box.h - 1)
+      );
+      ctx.restore();
     }
 
     this.overlayCanvasTexture.needsUpdate = true;
@@ -3199,7 +3293,7 @@ export class ProceduralFaceRig {
       if (this.mouthSnap) {
         this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
       } else if (this.usesOverlayShellMouth()) {
-        this.renderOverlayMouthCanvas(mouthScale);
+        this.renderOverlayMouthCanvas(mouthScale, drawDebug);
       }
     } else {
       this.renderCanvas(leftScale, rightScale, mouthScale, drawDebug);

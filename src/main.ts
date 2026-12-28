@@ -2073,7 +2073,11 @@ function runControlMode(): void {
         faceRig.setShowBoxes(showFaceBoxes);
         const rigMode = faceRig.getMode();
         faceModeLabel.textContent =
-          rigMode === '3d-islands' ? '3D Island Scale' : '2D Canvas Scale';
+          rigMode === '3d-islands'
+            ? faceRig.usesOverlayShellMouth()
+              ? 'Hybrid (3D + 2D Lips)'
+              : '3D Island Scale'
+            : '2D Canvas Scale';
         const settings = faceRig.getSettings();
         faceIntensitySlider.value = settings.intensity.toFixed(2);
         faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
