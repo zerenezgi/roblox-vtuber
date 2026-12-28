@@ -1,7 +1,13 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 
-export type BackgroundMode = 'dark' | 'green' | 'magenta' | 'image' | 'transparent';
+export type BackgroundMode =
+  | 'paper'
+  | 'dark'
+  | 'green'
+  | 'magenta'
+  | 'image'
+  | 'transparent';
 export type LightingPreset = 'bright' | 'soft';
 export type CameraPreset = 'bust' | 'closeup' | 'full';
 
@@ -63,6 +69,7 @@ const LIGHTING_PRESETS: Record<LightingPreset, PresetConfig> = {
 };
 
 const BG_HEX: Record<Exclude<BackgroundMode, 'transparent' | 'image'>, number> = {
+  paper: 0xe8e4dc,
   dark: 0x232120,
   green: 0x00ff00,
   magenta: 0xff00ff,
@@ -143,7 +150,8 @@ export class AvatarViewer {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly controls: OrbitControls;
-  private readonly gridHelper: THREE.GridHelper;
+  private readonly paperGridHelper: THREE.GridHelper;
+  private readonly darkGridHelper: THREE.GridHelper;
   private readonly neckGuideGroup: THREE.Group;
 
   private readonly ambientLight: THREE.AmbientLight;
@@ -159,7 +167,7 @@ export class AvatarViewer {
 
   private lightingPreset: LightingPreset = 'bright';
   private brightness = 1.0;
-  private backgroundMode: BackgroundMode = 'dark';
+  private backgroundMode: BackgroundMode = 'paper';
   private neckGuideEnabled = false;
   private interactive = true;
   private suppressCameraCallback = false;
@@ -249,15 +257,19 @@ export class AvatarViewer {
 
     this.applyLighting();
 
-    // Subtle warm charcoal ground grid (hidden in chroma/image/transparent modes)
-    this.gridHelper = new THREE.GridHelper(12, 12, 0x3b3633, 0x2d2927);
-    this.gridHelper.position.y = 0;
-    this.scene.add(this.gridHelper);
+    // Subtle ground grids (paper vs dark; hidden in chroma/image/transparent modes)
+    this.paperGridHelper = new THREE.GridHelper(12, 12, 0xd0cac0, 0xddd8ce);
+    this.paperGridHelper.position.y = 0;
+    this.scene.add(this.paperGridHelper);
+
+    this.darkGridHelper = new THREE.GridHelper(12, 12, 0x3b3633, 0x2d2927);
+    this.darkGridHelper.position.y = 0;
+    this.scene.add(this.darkGridHelper);
 
     this.neckGuideGroup = createNeckGuide();
     this.scene.add(this.neckGuideGroup);
 
-    this.setBackground('dark');
+    this.setBackground('paper');
 
     window.addEventListener('resize', this.handleResize);
     this.renderer.domElement.addEventListener('pointerdown', this.handlePointerDown);
@@ -460,12 +472,14 @@ export class AvatarViewer {
     if (mode === 'transparent' || mode === 'image') {
       this.renderer.setClearColor(0x000000, 0);
       this.container.dataset.bg = mode;
-      this.gridHelper.visible = false;
+      this.paperGridHelper.visible = false;
+      this.darkGridHelper.visible = false;
       this.bgImageEl.hidden = mode !== 'image' || !this.bgImageEl.getAttribute('src');
     } else {
       this.renderer.setClearColor(BG_HEX[mode], 1);
       this.container.dataset.bg = mode;
-      this.gridHelper.visible = mode === 'dark';
+      this.paperGridHelper.visible = mode === 'paper';
+      this.darkGridHelper.visible = mode === 'dark';
       this.bgImageEl.hidden = true;
     }
     this.syncNeckGuideVisibility();

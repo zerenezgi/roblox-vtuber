@@ -19,6 +19,7 @@ export interface AppSettings {
   micThreshold: number;
   micBounce: number;
   onboardingDone: boolean;
+  bgDefaultVersion?: number;
 }
 
 export interface AvatarProfile {
@@ -32,13 +33,14 @@ const APP_SETTINGS_KEY = 'roblox-vtuber:app-settings:v1';
 const BG_IMAGE_KEY = 'roblox-vtuber:bg-image:v1';
 const AVATAR_PROFILE_PREFIX = 'roblox-vtuber:avatar-profile:v1:';
 const MAX_RECENT = 5;
+const CURRENT_BG_DEFAULT_VERSION = 2;
 
 const DEFAULT_APP_SETTINGS: AppSettings = {
   lastUsername: '',
   recentUsernames: [],
   lightingPreset: 'bright',
   brightness: 1.0,
-  backgroundMode: 'dark',
+  backgroundMode: 'paper',
   smoothing: 0.4,
   mirror: true,
   previewEnabled: true,
@@ -47,10 +49,11 @@ const DEFAULT_APP_SETTINGS: AppSettings = {
   micThreshold: 0.04,
   micBounce: 1.0,
   onboardingDone: false,
+  bgDefaultVersion: CURRENT_BG_DEFAULT_VERSION,
 };
 
 const VALID_LIGHTING = new Set<LightingPreset>(['bright', 'soft']);
-const VALID_BG = new Set<BackgroundMode>(['dark', 'green', 'magenta', 'image']);
+const VALID_BG = new Set<BackgroundMode>(['paper', 'dark', 'green', 'magenta', 'image']);
 const VALID_CAM_PRESET = new Set<CameraPreset>(['bust', 'closeup', 'full']);
 
 function clamp(value: number, min: number, max: number): number {
@@ -104,10 +107,16 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.brightness === 'number' && Number.isFinite(parsed.brightness)
           ? clamp(parsed.brightness, 0.5, 2.0)
           : DEFAULT_APP_SETTINGS.brightness,
-      backgroundMode:
-        parsed.backgroundMode && VALID_BG.has(parsed.backgroundMode)
-          ? parsed.backgroundMode
-          : DEFAULT_APP_SETTINGS.backgroundMode,
+      backgroundMode: (() => {
+        const storedBg =
+          parsed.backgroundMode && VALID_BG.has(parsed.backgroundMode)
+            ? parsed.backgroundMode
+            : DEFAULT_APP_SETTINGS.backgroundMode;
+        if (parsed.bgDefaultVersion !== CURRENT_BG_DEFAULT_VERSION && storedBg === 'dark') {
+          return 'paper';
+        }
+        return storedBg;
+      })(),
       smoothing:
         typeof parsed.smoothing === 'number' && Number.isFinite(parsed.smoothing)
           ? clamp(parsed.smoothing, 0, 0.85)
@@ -140,6 +149,7 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.onboardingDone === 'boolean'
           ? parsed.onboardingDone
           : DEFAULT_APP_SETTINGS.onboardingDone,
+      bgDefaultVersion: CURRENT_BG_DEFAULT_VERSION,
     };
   } catch {
     return { ...DEFAULT_APP_SETTINGS };

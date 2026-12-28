@@ -248,7 +248,7 @@ function runOverlayMode(): void {
 
 function runControlMode(): void {
   app!.innerHTML = `
-  <div id="viewport" class="viewport" data-bg="dark"></div>
+  <div id="viewport" class="viewport" data-bg="paper"></div>
 
   <button id="show-ui-btn" class="floating-toggle" type="button" hidden aria-label="Show UI">
     <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -363,11 +363,17 @@ function runControlMode(): void {
 
           <div id="avatar-info" class="avatar-card" hidden>
             <div class="info-top">
+              <div class="avatar-thumb-ring" aria-hidden="true">
+                <svg id="info-avatar-fallback" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="12" cy="8.5" r="3.5" />
+                  <path d="M5.5 19.5c.8-3.2 3.2-5 6.5-5s5.7 1.8 6.5 5" />
+                </svg>
+                <img id="info-avatar-img" class="avatar-headshot" alt="" hidden />
+              </div>
               <div class="info-names">
                 <div id="info-display-name" class="info-display">—</div>
                 <div id="info-username" class="info-handle">@—</div>
               </div>
-              <span id="info-type" class="pill">—</span>
             </div>
             <p id="r15-tip" class="r15-tip" hidden>
               Tip: Neutral profile pose works best for R15.
@@ -626,14 +632,19 @@ function runControlMode(): void {
 
         <section class="section-block">
           <span class="label">Background</span>
-          <div class="bg-control-row">
-            <div class="segmented segmented-4" role="group" aria-label="Background mode">
-              <button class="seg-btn active" type="button" data-bg-mode="dark">Dark</button>
+          <div class="bg-control-grid">
+            <div class="segmented segmented-3" role="group" aria-label="Background mode">
+              <button class="seg-btn active" type="button" data-bg-mode="paper">Paper</button>
+              <button class="seg-btn" type="button" data-bg-mode="dark">Dark</button>
               <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
-              <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
-              <button id="bg-image-btn" class="seg-btn" type="button" data-bg-mode="image">Image</button>
             </div>
-            <button id="bg-image-clear" class="bg-clear-btn" type="button" title="Remove background image" aria-label="Remove background image" hidden>×</button>
+            <div class="bg-row-bottom">
+              <div class="segmented segmented-2" role="group" aria-label="Additional backgrounds">
+                <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
+                <button id="bg-image-btn" class="seg-btn" type="button" data-bg-mode="image">Image</button>
+              </div>
+              <button id="bg-image-clear" class="bg-clear-btn" type="button" title="Remove background image" aria-label="Remove background image" hidden>×</button>
+            </div>
           </div>
           <input id="bg-image-input" type="file" accept="image/png,image/jpeg,image/gif,image/webp" hidden />
         </section>
@@ -693,9 +704,10 @@ function runControlMode(): void {
   const recentAvatars = document.querySelector<HTMLDivElement>('#recent-avatars')!;
   const statusText = document.querySelector<HTMLParagraphElement>('#status-text')!;
   const avatarInfo = document.querySelector<HTMLDivElement>('#avatar-info')!;
+  const infoAvatarImg = document.querySelector<HTMLImageElement>('#info-avatar-img')!;
+  const infoAvatarFallback = document.querySelector<SVGSVGElement>('#info-avatar-fallback')!;
   const infoDisplayName = document.querySelector<HTMLDivElement>('#info-display-name')!;
   const infoUsername = document.querySelector<HTMLDivElement>('#info-username')!;
-  const infoType = document.querySelector<HTMLSpanElement>('#info-type')!;
   const r15Tip = document.querySelector<HTMLParagraphElement>('#r15-tip')!;
 
   const webcamPreview = document.querySelector<HTMLDivElement>('#webcam-preview')!;
@@ -1043,7 +1055,7 @@ function runControlMode(): void {
 
   function setBackgroundMode(mode: BackgroundMode, persist = true): void {
     const effectiveMode: BackgroundMode =
-      mode === 'image' && !bgImageUrl ? 'dark' : mode;
+      mode === 'image' && !bgImageUrl ? 'paper' : mode;
     currentBgMode = effectiveMode;
     viewer.setBackground(effectiveMode);
     for (const btn of bgButtons) {
@@ -1078,7 +1090,7 @@ function runControlMode(): void {
     saveBackgroundImage(null);
     viewer.setBackgroundImage(null);
     bgImageInput.value = '';
-    setBackgroundMode('dark', true);
+    setBackgroundMode('paper', true);
   }
 
   function setLightingMode(preset: LightingPreset, persist = true): void {
@@ -1387,6 +1399,15 @@ function runControlMode(): void {
     audioStatus.classList.toggle('connected', active);
   }
 
+  infoAvatarImg.addEventListener('load', () => {
+    infoAvatarImg.hidden = false;
+    infoAvatarFallback.style.display = 'none';
+  });
+  infoAvatarImg.addEventListener('error', () => {
+    infoAvatarImg.hidden = true;
+    infoAvatarFallback.style.display = '';
+  });
+
   // Apply persisted global app settings on startup
   if (bgImageUrl) {
     viewer.setBackgroundImage(bgImageUrl);
@@ -1611,7 +1632,10 @@ function runControlMode(): void {
 
       infoDisplayName.textContent = result.user.displayName;
       infoUsername.textContent = `@${result.user.name}`;
-      infoType.textContent = result.avatarType;
+      infoAvatarImg.hidden = true;
+      infoAvatarFallback.style.display = '';
+      infoAvatarImg.alt = `${result.user.displayName} avatar headshot`;
+      infoAvatarImg.src = `/api/roblox/avatar-headshot?userId=${result.user.id}`;
       r15Tip.hidden = result.avatarType.toUpperCase() !== 'R15';
       avatarInfo.hidden = false;
 

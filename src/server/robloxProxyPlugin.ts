@@ -336,6 +336,73 @@ async function handleProxyRequest(
       return;
     }
 
+    // GET /api/roblox/avatar-headshot?userId=<id>
+    if (pathname === '/api/roblox/avatar-headshot' && req.method === 'GET') {
+      const userId = url.searchParams.get('userId') ?? '';
+      if (!NUMERIC_PATTERN.test(userId)) {
+        sendJson(res, 400, { error: 'Valid numeric userId is required.' });
+        return;
+      }
+
+      const headers: Record<string, string> = { ...CLEAN_HEADERS };
+      if (apiKey) {
+        headers['x-api-key'] = apiKey;
+      }
+
+      const thumbRes = await fetch(
+        `https://thumbnails.roblox.com/v1/users/avatar-headshot?userIds=${userId}&size=150x150&format=Png&isCircular=false`,
+        { headers }
+      );
+      const thumbBody = await thumbRes.text();
+      if (!thumbRes.ok) {
+        logUpstreamError('/api/roblox/avatar-headshot', thumbRes.status, thumbBody);
+        sendJson(res, thumbRes.status, {
+          error: `Roblox Headshot API returned ${thumbRes.status}.`,
+        });
+        return;
+      }
+
+      const parsed = JSON.parse(thumbBody) as {
+        data?: Array<{ state?: string; imageUrl?: string }>;
+      };
+      const imageUrl = parsed.data?.[0]?.imageUrl;
+      if (!imageUrl) {
+        sendJson(res, 404, { error: 'Avatar headshot not available.' });
+        return;
+      }
+
+      let targetUrl: URL;
+      try {
+        targetUrl = new URL(imageUrl);
+      } catch {
+        sendJson(res, 502, { error: 'Invalid headshot URL returned by Roblox.' });
+        return;
+      }
+
+      if (targetUrl.protocol !== 'https:' || !isAllowedRbxCdnHost(targetUrl.hostname)) {
+        sendJson(res, 403, { error: 'Headshot URL host is not allowed.' });
+        return;
+      }
+
+      const imgRes = await fetch(targetUrl.toString(), {
+        headers: { ...CLEAN_HEADERS, Accept: 'image/*' },
+      });
+      if (!imgRes.ok) {
+        sendJson(res, imgRes.status, { error: 'Failed to download avatar headshot image.' });
+        return;
+      }
+
+      const bytes = new Uint8Array(await imgRes.arrayBuffer());
+      res.statusCode = 200;
+      res.setHeader(
+        'Content-Type',
+        imgRes.headers.get('content-type') ?? 'image/png'
+      );
+      res.setHeader('Cache-Control', 'public, max-age=1800');
+      res.end(bytes);
+      return;
+    }
+
     // GET /api/roblox/manifest?url=<encodedImageUrl>
     if (pathname === '/api/roblox/manifest' && req.method === 'GET') {
       const targetUrlRaw = url.searchParams.get('url') ?? '';

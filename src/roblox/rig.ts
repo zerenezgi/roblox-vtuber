@@ -52,6 +52,7 @@ export class AvatarRig {
   public readonly rightArmPivot = new THREE.Group();
 
   private readonly parts: IndexedPart[] = [];
+  private readonly headPartSet = new Set<IndexedPart>();
   private readonly totalHeight: number;
 
   private neckRatio: number;
@@ -403,7 +404,129 @@ export class AvatarRig {
   }
 
   private getPartAssignment(entry: IndexedPart): PartAssignment {
-    return entry.centerY >= this.getNeckY() ? 'head' : 'body';
+    return this.headPartSet.has(entry) ? 'head' : 'body';
+  }
+
+  /**
+   * Computes which parts belong to the Head group using both vertical Neck Line
+   * threshold and horizontal (X/Z) proximity to the central head core, so raised
+   * R15 arms, hands, or hand-held emote effects stay attached to the Body.
+   */
+  private computeHeadParts(neckY: number): {
+    headEntries: IndexedPart[];
+    primaryHeadEntries: IndexedPart[];
+    bodyEntries: IndexedPart[];
+  } {
+    const aboveNeck: IndexedPart[] = [];
+    const belowNeck: IndexedPart[] = [];
+
+    for (const entry of this.parts) {
+      if (entry.centerY >= neckY) {
+        aboveNeck.push(entry);
+      } else {
+        belowNeck.push(entry);
+      }
+    }
+
+    if (aboveNeck.length === 0) {
+      return { headEntries: [], primaryHeadEntries: [], bodyEntries: [...this.parts] };
+    }
+
+    // Estimate true horizontal spine center from lower/torso non-handle parts
+    // (avoids bias when an R15 emote raises one arm far out to the side)
+    const spineSamples = belowNeck.filter(
+      (e) => !e.isHandle && e.centerY < neckY * 0.85
+    );
+    let spineX = 0;
+    if (spineSamples.length > 0) {
+      let weightedSum = 0;
+      let weightTotal = 0;
+      for (const s of spineSamples) {
+        const w = Math.max(s.height, 0.1);
+        weightedSum += s.centerX * w;
+        weightTotal += w;
+      }
+      spineX = weightTotal > 0 ? weightedSum / weightTotal : 0;
+    }
+
+    // 1. Identify primary head core: topmost non-handle mesh closest to horizontal spine
+    const nonHandleAbove = aboveNeck.filter((e) => !e.isHandle);
+    const corePool = nonHandleAbove.length > 0 ? nonHandleAbove : aboveNeck;
+
+    let headCore = corePool[0];
+    let bestCoreScore = -Infinity;
+    for (const cand of corePool) {
+      const dxNorm = Math.abs(cand.centerX - spineX) / this.totalHeight;
+      const yNorm = cand.centerY / this.totalHeight;
+      const straddlesSpine = cand.minX <= spineX + 0.05 && cand.maxX >= spineX - 0.05;
+      const score = yNorm * 1.15 - dxNorm * 3.8 + (straddlesSpine ? 0.35 : 0);
+      if (score > bestCoreScore) {
+        bestCoreScore = score;
+        headCore = cand;
+      }
+    }
+
+    const coreMinX = headCore.minX;
+    const coreMaxX = headCore.maxX;
+    const coreMinZ = headCore.minZ;
+    const coreMaxZ = headCore.maxZ;
+    const coreCenterX = headCore.centerX;
+    const coreCenterZ = headCore.centerZ;
+    const headW = Math.max(headCore.width, this.totalHeight * 0.16);
+    const headD = Math.max(headCore.depth, this.totalHeight * 0.16);
+
+    const maxHandleGapX = Math.max(headW * 0.18, this.totalHeight * 0.032);
+    const maxHandleGapZ = Math.max(headD * 0.24, this.totalHeight * 0.045);
+    const maxHandleCenterX = Math.max(headW * 0.88, this.totalHeight * 0.22);
+    const maxHandleCenterZ = Math.max(headD * 0.95, this.totalHeight * 0.25);
+
+    const maxLimbGapX = Math.max(headW * 0.08, this.totalHeight * 0.015);
+    const maxLimbCenterX = headW * 0.58;
+
+    const headEntries: IndexedPart[] = [headCore];
+    const primaryHeadEntries: IndexedPart[] = headCore.isHandle ? [] : [headCore];
+    const bodyEntries: IndexedPart[] = [...belowNeck];
+
+    for (const entry of aboveNeck) {
+      if (entry === headCore) continue;
+
+      const gapX = Math.max(0, entry.minX - coreMaxX, coreMinX - entry.maxX);
+      const gapZ = Math.max(0, entry.minZ - coreMaxZ, coreMinZ - entry.maxZ);
+      const centerDistX = Math.abs(entry.centerX - coreCenterX);
+      const centerDistZ = Math.abs(entry.centerZ - coreCenterZ);
+
+      let belongsToHead = false;
+      if (entry.isHandle) {
+        // Hair, hats, headphones, horns, facial accessories near/wrapping the head core
+        const wrapsHeadHorizontally =
+          entry.minX <= coreCenterX && entry.maxX >= coreCenterX;
+        belongsToHead =
+          (gapX <= maxHandleGapX &&
+            gapZ <= maxHandleGapZ &&
+            centerDistX <= maxHandleCenterX &&
+            centerDistZ <= maxHandleCenterZ) ||
+          (wrapsHeadHorizontally && gapZ <= maxHandleGapZ && centerDistX <= maxHandleCenterX);
+      } else {
+        // Non-handle meshes above neck must overlap closely with the central head core
+        // (keeps raised R15 arms, forearms, and hands safely in Body)
+        belongsToHead =
+          gapX <= maxLimbGapX &&
+          gapZ <= maxHandleGapZ &&
+          centerDistX <= maxLimbCenterX &&
+          centerDistZ <= maxHandleCenterZ;
+      }
+
+      if (belongsToHead) {
+        headEntries.push(entry);
+        if (!entry.isHandle) {
+          primaryHeadEntries.push(entry);
+        }
+      } else {
+        bodyEntries.push(entry);
+      }
+    }
+
+    return { headEntries, primaryHeadEntries, bodyEntries };
   }
 
   private detectAutoArms(
@@ -551,19 +674,12 @@ export class AvatarRig {
 
   private rebuildSegmentation(): void {
     const neckY = this.getNeckY();
-    const headEntries: IndexedPart[] = [];
-    const primaryHeadEntries: IndexedPart[] = [];
-    const bodyEntries: IndexedPart[] = [];
+    const { headEntries, primaryHeadEntries, bodyEntries } =
+      this.computeHeadParts(neckY);
 
-    for (const entry of this.parts) {
-      if (this.getPartAssignment(entry) === 'head') {
-        headEntries.push(entry);
-        if (!entry.isHandle) {
-          primaryHeadEntries.push(entry);
-        }
-      } else {
-        bodyEntries.push(entry);
-      }
+    this.headPartSet.clear();
+    for (const entry of headEntries) {
+      this.headPartSet.add(entry);
     }
 
     const pivotSource =

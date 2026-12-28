@@ -1,6 +1,15 @@
+@font-face {
+  font-family: 'Boblox Classic';
+  src: url('/fonts/BobloxClassic-nRjl4.ttf') format('truetype');
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
 :root {
   color-scheme: light;
-  --bg: #232120;
+  --bg: #e8e4dc;
+  --bg-dark: #232120;
   --cream: #fff6d6;
   --cream-soft: #fffdf4;
   --cream-deep: #f3e4b2;
@@ -37,9 +46,18 @@ body,
   overflow: hidden;
   background: var(--bg);
   color: var(--ink);
-  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto,
-    sans-serif;
+  font-family: 'Boblox Classic', 'Inter', -apple-system, BlinkMacSystemFont,
+    'Segoe UI', Roboto, sans-serif;
+  letter-spacing: 0.04em;
   -webkit-font-smoothing: antialiased;
+}
+
+button,
+input,
+select,
+textarea {
+  font-family: inherit;
+  letter-spacing: inherit;
 }
 
 /* Viewport & Backgrounds */
@@ -51,8 +69,12 @@ body,
   background: var(--bg);
 }
 
+.viewport[data-bg='paper'] {
+  background: #e8e4dc;
+}
+
 .viewport[data-bg='dark'] {
-  background: var(--bg);
+  background: var(--bg-dark);
 }
 
 .viewport[data-bg='green'] {
@@ -237,7 +259,7 @@ body.overlay-mode .viewport-bg-img {
   margin: 0;
   font-size: 16px;
   font-weight: 800;
-  letter-spacing: -0.02em;
+  letter-spacing: 0.03em;
   color: var(--ink);
 }
 
@@ -505,14 +527,20 @@ body.overlay-mode .viewport-bg-img {
   font-size: 11px;
 }
 
-/* Background Row with Image + Clear Button */
-.bg-control-row {
+/* Background Grid (Paper / Dark / Green + Magenta / Image + Clear) */
+.bg-control-grid {
   display: flex;
-  align-items: center;
-  gap: 7px;
+  flex-direction: column;
+  gap: 6px;
 }
 
-.bg-control-row .segmented {
+.bg-row-bottom {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.bg-row-bottom .segmented {
   flex: 1;
 }
 
@@ -594,22 +622,55 @@ body.overlay-mode .viewport-bg-img {
   box-shadow: var(--shadow-sm);
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 7px;
 }
 
 .info-top {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 11px;
+}
+
+.avatar-thumb-ring {
+  position: relative;
+  width: 46px;
+  height: 46px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: var(--border-sm) solid var(--ink);
+  background: var(--cream);
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+}
+
+.avatar-thumb-ring svg {
+  width: 24px;
+  height: 24px;
+  display: block;
+}
+
+.avatar-headshot {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .info-names {
   min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 .info-display {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 800;
   color: var(--ink);
   white-space: nowrap;
@@ -665,7 +726,9 @@ body.overlay-mode .viewport-bg-img {
 }
 
 .mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: 'Boblox Classic', ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
+  letter-spacing: 0.05em;
 }
 
 /* Tactile Indie Sliders */
@@ -1038,7 +1101,8 @@ input[type='range'].slider::-moz-range-thumb {
 
 .kbd {
   display: inline-block;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-family: 'Boblox Classic', ui-monospace, SFMono-Regular, Menlo, Consolas,
+    monospace;
   font-size: 10.5px;
   font-weight: 800;
   padding: 1px 5px;
