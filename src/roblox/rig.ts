@@ -914,7 +914,6 @@ export class AvatarRig {
     const headD = Math.max(headSize.z, this.totalHeight * 0.16);
 
     const rx = Math.max(headW * 1.25, this.totalHeight * 0.24);
-    const rzFront = Math.max(headD * 1.35, this.totalHeight * 0.25);
     const rzBack = Math.max(headD * 0.95, this.totalHeight * 0.18);
     const yStart = neckY - headH * 0.08;
     const yEnd = neckY + headH * 0.28;
@@ -1006,7 +1005,9 @@ export class AvatarRig {
           if (wy <= 0.001) continue;
 
           const dx = (vx - headCenter.x) / rx;
-          const dz = (vz - headCenter.z) / (vz >= headCenter.z ? rzFront : rzBack);
+          // Open forward (+Z) falloff so protruding mascot snouts/beaks/masks stay locked to the head,
+          // while keeping the tight rear (-Z) ellipsoid so tails and back wings stay fixed to the body.
+          const dz = vz < headCenter.z ? (vz - headCenter.z) / rzBack : 0;
           const wr = 1 - smoothstep(0.8, 1.22, Math.hypot(dx, dz));
           const w = wy * wr;
           if (w > 0.001) {
