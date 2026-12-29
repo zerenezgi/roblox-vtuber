@@ -503,7 +503,7 @@ function runControlMode(): void {
       <h2 id="tour-title" class="tour-title">Load Your Avatar</h2>
       <p id="tour-desc" class="tour-desc"></p>
       <p id="tour-support-note" class="tour-support-note" hidden>
-        All set! This tool is 100% free &amp; open source — if it helps, consider subscribing on <a href="https://www.youtube.com/@thelysion" target="_blank" rel="noopener noreferrer">YouTube</a>.
+        All set! This tool is 100% free &amp; browser-based — if it helps, consider subscribing on <a href="https://www.youtube.com/@thelysion" target="_blank" rel="noopener noreferrer">YouTube</a>.
       </p>
       <div class="tour-actions">
         <button id="tour-skip-btn" class="tour-skip-btn" type="button">Skip</button>
