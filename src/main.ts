@@ -159,7 +159,15 @@ function runOverlayMode(): void {
       activeFaceRig.setBlinkMinScale(state.faceRigSettings.blinkMinScale, false);
 
       if (activeFaceRig.getMode() === '3d-islands' && state.faceIslands) {
-        if (state.overlayMouthPin && state.faceIslands.mouthIds.length === 0) {
+        if (state.baseMouthPin) {
+          activeFaceRig.setPinnedIslandsWithBaseMouth(
+            state.faceIslands.leftIds,
+            state.faceIslands.rightIds,
+            state.faceIslands.mouthIds,
+            state.baseMouthPin,
+            false
+          );
+        } else if (state.overlayMouthPin && state.faceIslands.mouthIds.length === 0) {
           activeFaceRig.setPinnedIslandsAndOverlayMouth(
             state.faceIslands.leftIds,
             state.faceIslands.rightIds,
@@ -1271,6 +1279,7 @@ function runControlMode(): void {
       facePins: faceSync?.pins,
       faceIslands: faceSync?.islands,
       overlayMouthPin: faceSync?.overlayMouthPin,
+      baseMouthPin: faceSync?.baseMouthPin,
       camera: viewer.getCameraPose(),
     };
   }
@@ -1509,9 +1518,11 @@ function runControlMode(): void {
     const rigMode = activeFaceRig.getMode();
     faceModeLabel.textContent =
       rigMode === '3d-islands'
-        ? activeFaceRig.usesOverlayShellMouth()
-          ? 'Hybrid (3D + 2D Lips)'
-          : '3D Island Scale'
+        ? activeFaceRig.usesBaseHeadMouth()
+          ? 'Hybrid (3D + 2D Mouth)'
+          : activeFaceRig.usesOverlayShellMouth()
+            ? 'Hybrid (3D + 2D Lips)'
+            : '3D Island Scale'
         : '2D Canvas Scale';
   }
 
@@ -1727,6 +1738,159 @@ function runControlMode(): void {
       );
     };
 
+    const buildClusteredHeadMouthPin = (
+      boxHits: Array<{ point: { x: number; y: number; z: number; clone: () => any }; uv: { x: number; y: number } | null; object: object }>,
+      screenBox: { minX: number; maxX: number; minY: number; maxY: number },
+      viewportRect: DOMRect
+    ): FacePinPoint | null => {
+      const headHits = boxHits.filter((h) => h.object === headMesh && h.uv !== null);
+      if (headHits.length === 0) return null;
+
+      headMesh.updateMatrixWorld(true);
+      const boxCx = (screenBox.minX + screenBox.maxX) * 0.5;
+      const boxCy = (screenBox.minY + screenBox.maxY) * 0.5;
+      const camera = viewer.getCamera();
+
+      // Cluster UV hits so adjacent UV seams (e.g. painted mouth island vs cheek skin) never explode the box
+      const items = headHits.map((h) => {
+        const lp = headMesh.worldToLocal(h.point.clone());
+        const wp = h.point.clone().project(camera);
+        const sx = viewportRect.left + (wp.x * 0.5 + 0.5) * viewportRect.width;
+        const sy = viewportRect.top + (-wp.y * 0.5 + 0.5) * viewportRect.height;
+        return { u: h.uv!.x, v: h.uv!.y, lp, dist2: (sx - boxCx) ** 2 + (sy - boxCy) ** 2 };
+      });
+
+      const visited = new Uint8Array(items.length);
+      let bestCluster: typeof items = [];
+      let bestScore = -Infinity;
+
+      for (let i = 0; i < items.length; i++) {
+        if (visited[i]) continue;
+        const cluster: typeof items = [];
+        const stack = [i];
+        visited[i] = 1;
+        while (stack.length > 0) {
+          const idx = stack.pop()!;
+          const cur = items[idx];
+          cluster.push(cur);
+          for (let j = 0; j < items.length; j++) {
+            if (visited[j]) continue;
+            if (
+              Math.abs(items[j].u - cur.u) <= 0.1 &&
+              Math.abs(items[j].v - cur.v) <= 0.1
+            ) {
+              visited[j] = 1;
+              stack.push(j);
+            }
+          }
+        }
+        const minDist2 = cluster.reduce((m, it) => Math.min(m, it.dist2), Infinity);
+        const score = cluster.length - Math.sqrt(minDist2) * 0.15;
+        if (score > bestScore) {
+          bestScore = score;
+          bestCluster = cluster;
+        }
+      }
+
+      if (bestCluster.length === 0) return null;
+
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minY = Infinity;
+      let maxY = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
+
+      for (const it of bestCluster) {
+        if (it.u < minU) minU = it.u;
+        if (it.u > maxU) maxU = it.u;
+        if (it.v < minV) minV = it.v;
+        if (it.v > maxV) maxV = it.v;
+        if (it.lp.x < minX) minX = it.lp.x;
+        if (it.lp.x > maxX) maxX = it.lp.x;
+        if (it.lp.y < minY) minY = it.lp.y;
+        if (it.lp.y > maxY) maxY = it.lp.y;
+        if (it.lp.z < minZ) minZ = it.lp.z;
+        if (it.lp.z > maxZ) maxZ = it.lp.z;
+        sumX += it.lp.x;
+        sumY += it.lp.y;
+        sumZ += it.lp.z;
+      }
+
+      // Compute full 3D mouth bounds across all headHits inside the drawn box
+      for (const it of items) {
+        if (it.lp.x < minX) minX = it.lp.x;
+        if (it.lp.x > maxX) maxX = it.lp.x;
+        if (it.lp.y < minY) minY = it.lp.y;
+        if (it.lp.y > maxY) maxY = it.lp.y;
+        if (it.lp.z < minZ) minZ = it.lp.z;
+        if (it.lp.z > maxZ) maxZ = it.lp.z;
+      }
+
+      const n = bestCluster.length;
+      return {
+        point: { x: sumX / n, y: sumY / n, z: sumZ / n },
+        uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
+        uvRect: { minU, maxU, minV, maxV },
+        bounds3D: {
+          min: { x: minX, y: minY, z: minZ },
+          max: { x: maxX, y: maxY, z: maxZ },
+        },
+      };
+    };
+
+    const finish3DBoxMouthFallback = (
+      mouthIds: number[],
+      baseMouthPin: FacePinPoint
+    ): void => {
+      if (!activeFaceRig || !activeRig) return;
+      collectedIslandIds.mouth = mouthIds;
+      collectedPins.mouth = { point: baseMouthPin.point, uv: baseMouthPin.uv };
+      activeFaceRig.showPinMarkers({
+        leftEye: collectedPins.leftEye?.point,
+        rightEye: collectedPins.rightEye?.point,
+        mouth: collectedPins.mouth?.point,
+      });
+      const rigRef = activeFaceRig;
+      const saved = rigRef.setPinnedIslandsWithBaseMouth(
+        collectedIslandIds.leftEye!,
+        collectedIslandIds.rightEye!,
+        mouthIds,
+        baseMouthPin
+      );
+      syncFaceModeLabel();
+      updateFaceSourcePill(saved.source);
+      activePinStep = 0;
+      collectedPins = {};
+      collectedIslandIds = {};
+      pinGuide.hidden = true;
+      pinFaceBtn.classList.remove('btn-active');
+      viewer.setRegionPickTarget(null);
+      rigRef.setPinningPaused(false);
+      activeRig.setHeadAccessoriesHidden(false);
+      syncUvPreviewVisibility();
+      pushSyncStateImmediate();
+      window.setTimeout(() => {
+        if (activeFaceRig === rigRef && activePinStep === 0) {
+          rigRef.clearPinMarkers();
+        }
+      }, 500);
+      rigRef.triggerTestBlink();
+      setStatus(
+        mouthIds.length > 0
+          ? 'Mouth texture + 3D detail saved for this username.'
+          : 'Mouth region saved for this username.',
+        'ok'
+      );
+    };
+
     viewer.setRegionPickTarget(
       headMesh,
       (result) => {
@@ -1762,10 +1926,34 @@ function runControlMode(): void {
             }
           }
 
+          // Hybrid 2D + 3D fallback when a drawn mouth box covers more than the 3D island(s)
+          if (activePinStep === 3 && result.kind === 'box' && result.screenBox) {
+            const boxWidth = result.screenBox.maxX - result.screenBox.minX;
+            const islandsWidth = activeFaceRig.getIslandsProjectedWidth(
+              pickedIds,
+              result.viewportRect,
+              viewer.getCamera()
+            );
+            if (
+              pickedIds.length === 0 ||
+              (boxWidth > 0 && islandsWidth < boxWidth * 0.55)
+            ) {
+              const baseMouthPin = buildClusteredHeadMouthPin(
+                result.boxHits,
+                result.screenBox,
+                result.viewportRect
+              );
+              if (baseMouthPin) {
+                finish3DBoxMouthFallback(pickedIds, baseMouthPin);
+                return;
+              }
+            }
+          }
+
           if (pickedIds.length === 0 || !markerPt) {
             setStatus(
               activePinStep === 3
-                ? 'No exposed 3D mouth piece found here. Try dragging closer to the lips or cancel.'
+                ? 'No exposed 3D mouth piece found here. Try dragging across the mouth or cancel.'
                 : 'No face pieces selected. Drag around or click the eye/mouth.',
               'error'
             );
@@ -1806,6 +1994,7 @@ function runControlMode(): void {
               collectedIslandIds.rightEye!,
               collectedIslandIds.mouth
             );
+            syncFaceModeLabel();
             updateFaceSourcePill(saved.source);
             activePinStep = 0;
             collectedPins = {};

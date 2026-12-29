@@ -27,6 +27,7 @@ export interface SyncStatePacket {
     mouthIds: number[];
   };
   overlayMouthPin?: FacePinPoint;
+  baseMouthPin?: FacePinPoint;
   camera: CameraPose;
 }
 

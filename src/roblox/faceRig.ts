@@ -26,6 +26,7 @@ export interface FacePinPoint {
   point: Vec3Tuple;
   uv: UvTuple;
   uvRect?: UvRect;
+  bounds3D?: { min: Vec3Tuple; max: Vec3Tuple };
 }
 
 export interface FaceAnchors {
@@ -57,6 +58,7 @@ interface StoredFaceDataV3 {
   rightIslandIds?: number[];
   mouthIslandIds?: number[];
   overlayMouthPin?: FacePinPoint;
+  baseMouthPin?: FacePinPoint;
   intensity?: number;
   restNarrow?: number;
   blinkMinScale?: number;
@@ -287,6 +289,27 @@ export class ProceduralFaceRig {
   private innerHeadMaskActive = false;
   private overlayMouthAccentSnap: SurfaceSnapGroup | null = null;
 
+  // --- Base-head 2D mouth + synced 3D detail hybrid state (e.g. painted grin + 3D sparkle) ---
+  private baseMouthPin: FacePinPoint | null = null;
+  private baseMouthOrigMaterial: THREE.Material | THREE.Material[] | null = null;
+  private baseMouthClonedMaterial: THREE.Material | THREE.Material[] | null = null;
+  private baseMouthClonedMats: Array<
+    THREE.MeshPhongMaterial | THREE.MeshStandardMaterial
+  > = [];
+  private baseMouthOrigCanvas: HTMLCanvasElement | null = null;
+  private baseMouthWorkCtx: CanvasRenderingContext2D | null = null;
+  private baseMouthTexture: THREE.CanvasTexture | null = null;
+  private baseMouthTexW = 0;
+  private baseMouthTexH = 0;
+  private baseMouthFlipY = true;
+  private baseMouthBox: FeatureBox2D | null = null;
+  private baseMouthReady = false;
+  private baseMouthActive = false;
+  private baseMouthInitTimer = 0;
+  private baseMouthInitElapsed = 0;
+  private baseMouthLastRenderSig = '';
+  private baseMouthNeedsFullRestore = false;
+
   // --- 2D Canvas fallback state ---
   private readonly frontUvMin = new THREE.Vector2(0, 0);
   private readonly frontUvMax = new THREE.Vector2(1, 1);
@@ -447,10 +470,19 @@ export class ProceduralFaceRig {
       }
     }
 
+    let storedBaseMouthPin: FacePinPoint | null = null;
+    if (!isOverlayShell && headBase && stored?.baseMouthPin) {
+      const headPad = Math.max(headBase.size.length() * 0.25, 0.2);
+      if (isValidPin(stored.baseMouthPin, headBase.box, headPad)) {
+        storedBaseMouthPin = stored.baseMouthPin;
+      }
+    }
+
     const hasSavedIslands =
       savedLeftPreview.length > 0 &&
       savedRightPreview.length > 0 &&
       (savedMouthPreview.length > 0 ||
+        storedBaseMouthPin !== null ||
         (this.overlayShellMesh !== null && storedOverlayMouthPin !== null));
 
     const autoClassified =
@@ -524,6 +556,21 @@ export class ProceduralFaceRig {
           mouthIds: savedMouthPreview,
           source: 'saved',
         };
+        if (storedBaseMouthPin) {
+          this.baseMouthPin = {
+            point: { ...storedBaseMouthPin.point },
+            uv: { ...storedBaseMouthPin.uv },
+            ...(storedBaseMouthPin.uvRect ? { uvRect: { ...storedBaseMouthPin.uvRect } } : {}),
+            ...(storedBaseMouthPin.bounds3D
+              ? {
+                  bounds3D: {
+                    min: { ...storedBaseMouthPin.bounds3D.min },
+                    max: { ...storedBaseMouthPin.bounds3D.max },
+                  },
+                }
+              : {}),
+          };
+        }
       } else {
         this.islandAssignment = autoClassified!;
       }
@@ -531,7 +578,9 @@ export class ProceduralFaceRig {
       this.rebuildIslandPivots();
       this.anchors = this.buildAnchorsFromIslands(this.islandAssignment.source);
 
-      if (this.islandAssignment.mouthIds.length === 0 && this.overlayShellMesh) {
+      if (this.baseMouthPin) {
+        this.initBaseHeadMouth();
+      } else if (this.islandAssignment.mouthIds.length === 0 && this.overlayShellMesh) {
         this.initOverlayMouth(storedOverlayMouthPin);
       }
 
@@ -541,6 +590,7 @@ export class ProceduralFaceRig {
         rightIds: this.islandAssignment.rightIds,
         mouthIds: this.islandAssignment.mouthIds,
         overlayShellMouth: this.usesOverlayShellMouth(),
+        baseHeadMouth: this.usesBaseHeadMouth(),
         staticIds: Array.from(this.islandMap.keys()).filter(
           (id) =>
             !this.islandAssignment.leftIds.includes(id) &&
@@ -837,21 +887,15 @@ export class ProceduralFaceRig {
     headBaseSizeX: number,
     headBaseSizeY: number
   ): boolean {
-    // Reject oversized lower internal cavities (e.g. buried throat/mouth box inside UGC heads)
-    if (
-      isl.size.x > headBaseSizeX * 0.52 &&
-      isl.size.y > headBaseSizeY * 0.28 &&
-      isl.center.y < headBaseCenterY
-    ) {
-      return false;
-    }
-
+    let sampledSurfZ = NaN;
     if (frontGrid) {
       const surfZ = this.sampleHeadFrontZ(frontGrid, isl.center.x, isl.center.y);
-      if (Number.isFinite(surfZ) && isl.box.max.z < surfZ - 0.008) {
-        return false;
-      }
-      if (!Number.isFinite(surfZ)) {
+      if (Number.isFinite(surfZ)) {
+        sampledSurfZ = surfZ;
+        if (isl.box.max.z < surfZ - 0.008) {
+          return false;
+        }
+      } else {
         const samples: Array<[number, number]> = [
           [isl.box.min.x + isl.size.x * 0.25, isl.center.y],
           [isl.box.max.x - isl.size.x * 0.25, isl.center.y],
@@ -863,10 +907,23 @@ export class ProceduralFaceRig {
           const sz = this.sampleHeadFrontZ(frontGrid, sx, sy);
           if (Number.isFinite(sz) && sz > maxSurf) maxSurf = sz;
         }
-        if (maxSurf > -Infinity && isl.box.max.z < maxSurf - 0.008) {
-          return false;
+        if (maxSurf > -Infinity) {
+          sampledSurfZ = maxSurf;
+          if (isl.box.max.z < maxSurf - 0.008) {
+            return false;
+          }
         }
       }
+    }
+
+    // Reject oversized lower internal cavities only when not clearly proud of the front skin
+    if (
+      isl.size.x > headBaseSizeX * 0.52 &&
+      isl.size.y > headBaseSizeY * 0.28 &&
+      isl.center.y < headBaseCenterY &&
+      (!Number.isFinite(sampledSurfZ) || isl.box.max.z < sampledSurfZ + 0.002)
+    ) {
+      return false;
     }
 
     return true;
@@ -1037,6 +1094,7 @@ export class ProceduralFaceRig {
 
   private rebuildIslandPivots(): void {
     this.setInnerHeadMaskActive(false);
+    this.setBaseMouthActive(false);
     this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
     this.overlayMouthAccentSnap = null;
     this.restoreSurfaceSnapGroup(this.leftEyeSnap);
@@ -1068,12 +1126,21 @@ export class ProceduralFaceRig {
       ids: number[],
       pivot: THREE.Group,
       pivotYMode: 'eye-lower' | 'center',
-      color: number
+      color: number,
+      extraBounds?: { min: Vec3Tuple; max: Vec3Tuple }
     ): { box: THREE.Box3; pivotY: number; wire: THREE.LineSegments | null } => {
       const box = new THREE.Box3();
       for (const id of ids) {
         const isl = this.islandMap.get(id);
         if (isl) box.union(isl.box);
+      }
+      if (extraBounds) {
+        box.union(
+          new THREE.Box3(
+            new THREE.Vector3(extraBounds.min.x, extraBounds.min.y, extraBounds.min.z),
+            new THREE.Vector3(extraBounds.max.x, extraBounds.max.y, extraBounds.max.z)
+          )
+        );
       }
 
       if (box.isEmpty()) {
@@ -1116,7 +1183,8 @@ export class ProceduralFaceRig {
       this.islandAssignment.mouthIds,
       this.mouthPivot,
       'center',
-      0xfb7185
+      0xfb7185,
+      this.baseMouthPin?.bounds3D
     );
 
     const hasAnyFeature =
@@ -1284,8 +1352,46 @@ export class ProceduralFaceRig {
     return (
       this.mode === '3d-islands' &&
       this.islandAssignment.mouthIds.length === 0 &&
+      this.baseMouthPin === null &&
       this.overlayShellMesh !== null
     );
+  }
+
+  public usesBaseHeadMouth(): boolean {
+    return this.mode === '3d-islands' && this.baseMouthPin !== null;
+  }
+
+  public getIslandsProjectedWidth(
+    ids: number[],
+    viewportRect: DOMRect,
+    camera: THREE.Camera
+  ): number {
+    if (this.mode !== '3d-islands' || ids.length === 0) return 0;
+    const box = new THREE.Box3();
+    for (const id of ids) {
+      const isl = this.islandMap.get(id);
+      if (isl) box.union(isl.box);
+    }
+    if (box.isEmpty()) return 0;
+
+    this.headMesh.updateMatrixWorld(true);
+    const mw = this.headMesh.matrixWorld;
+    const tmp = new THREE.Vector3();
+    let pMinX = Infinity;
+    let pMaxX = -Infinity;
+    for (const bx of [box.min.x, box.max.x]) {
+      for (const by of [box.min.y, box.max.y]) {
+        for (const bz of [box.min.z, box.max.z]) {
+          tmp.set(bx, by, bz).applyMatrix4(mw).project(camera);
+          const sx = viewportRect.left + (tmp.x * 0.5 + 0.5) * viewportRect.width;
+          if (sx < pMinX) pMinX = sx;
+          if (sx > pMaxX) pMaxX = sx;
+        }
+      }
+    }
+    return Number.isFinite(pMinX) && Number.isFinite(pMaxX)
+      ? Math.max(0, pMaxX - pMinX)
+      : 0;
   }
 
   public getOverlayShellMesh(): THREE.Mesh | null {
@@ -1395,7 +1501,7 @@ export class ProceduralFaceRig {
       const islArea = Math.max(1, (pMaxX - pMinX) * (pMaxY - pMinY));
       const ovW = Math.max(0, Math.min(pMaxX, screenBox.maxX) - Math.max(pMinX, screenBox.minX));
       const ovH = Math.max(0, Math.min(pMaxY, screenBox.maxY) - Math.max(pMinY, screenBox.minY));
-      if ((ovW * ovH) / islArea >= 0.4) {
+      if ((ovW * ovH) / islArea >= 0.25) {
         selected.push(isl.id);
       }
     }
@@ -1456,8 +1562,76 @@ export class ProceduralFaceRig {
       this.restoreOverlayMouthNeutral();
       this.disposeInnerHeadMouthMask();
     }
+    this.baseMouthPin = null;
+    this.disposeBaseHeadMouth();
 
     this.rebuildIslandPivots();
+    this.anchors = this.buildAnchorsFromIslands('saved');
+    if (persist) {
+      this.persistState();
+    }
+    this.onAnchorsChanged?.(this.getAnchors()!);
+    return this.getAnchors()!;
+  }
+
+  public setPinnedIslandsWithBaseMouth(
+    leftIds: number[],
+    rightIds: number[],
+    mouthIds: number[],
+    mouthPin: FacePinPoint,
+    persist = true
+  ): FaceAnchors {
+    if (this.mode !== '3d-islands') {
+      return this.getAnchors() ?? this.buildAnchorsFromIslands('default');
+    }
+
+    const valid = (ids: number[]) =>
+      Array.from(new Set(ids.filter((id) => this.islandMap.has(id))));
+
+    const cleanMouth = valid(mouthIds);
+    const mouthSet = new Set(cleanMouth);
+    let cleanLeft = valid(leftIds).filter((id) => !mouthSet.has(id));
+    let cleanRight = valid(rightIds).filter((id) => !mouthSet.has(id));
+
+    if (
+      cleanLeft.length > 0 &&
+      cleanRight.length > 0 &&
+      combinedCenterX(cleanLeft, this.islandMap) >
+        combinedCenterX(cleanRight, this.islandMap)
+    ) {
+      const tmp = cleanLeft;
+      cleanLeft = cleanRight;
+      cleanRight = tmp;
+    }
+
+    this.overlayMouthPin = null;
+    this.restoreOverlayMouthNeutral();
+    this.disposeInnerHeadMouthMask();
+
+    this.baseMouthPin = {
+      point: { ...mouthPin.point },
+      uv: { ...mouthPin.uv },
+      ...(mouthPin.uvRect ? { uvRect: { ...mouthPin.uvRect } } : {}),
+      ...(mouthPin.bounds3D
+        ? {
+            bounds3D: {
+              min: { ...mouthPin.bounds3D.min },
+              max: { ...mouthPin.bounds3D.max },
+            },
+          }
+        : {}),
+    };
+
+    this.islandAssignment = {
+      leftIds: cleanLeft,
+      rightIds: cleanRight,
+      mouthIds: cleanMouth,
+      source: 'saved',
+    };
+
+    this.rebuildIslandPivots();
+    this.initBaseHeadMouth();
+
     this.anchors = this.buildAnchorsFromIslands('saved');
     if (persist) {
       this.persistState();
@@ -1538,6 +1712,7 @@ export class ProceduralFaceRig {
       delete existing.rightIslandIds;
       delete existing.mouthIslandIds;
       delete existing.overlayMouthPin;
+      delete existing.baseMouthPin;
       const hasSettings =
         existing.intensity !== undefined ||
         existing.restNarrow !== undefined ||
@@ -1566,6 +1741,8 @@ export class ProceduralFaceRig {
 
       this.overlayMouthPin = null;
       this.overlayPendingDetect = true;
+      this.baseMouthPin = null;
+      this.disposeBaseHeadMouth();
       this.rebuildIslandPivots();
 
       if (this.usesOverlayShellMouth()) {
@@ -1643,11 +1820,20 @@ export class ProceduralFaceRig {
       mouthIds: number[];
     };
     overlayMouthPin?: FacePinPoint;
+    baseMouthPin?: FacePinPoint;
   } {
     const clonePin = (p: FacePinPoint): FacePinPoint => ({
       point: { ...p.point },
       uv: { ...p.uv },
       ...(p.uvRect ? { uvRect: { ...p.uvRect } } : {}),
+      ...(p.bounds3D
+        ? {
+            bounds3D: {
+              min: { ...p.bounds3D.min },
+              max: { ...p.bounds3D.max },
+            },
+          }
+        : {}),
     });
 
     if (this.mode === '3d-islands') {
@@ -1661,6 +1847,7 @@ export class ProceduralFaceRig {
         ...(this.overlayMouthPin
           ? { overlayMouthPin: clonePin(this.overlayMouthPin) }
           : {}),
+        ...(this.baseMouthPin ? { baseMouthPin: clonePin(this.baseMouthPin) } : {}),
       };
     }
 
@@ -1726,6 +1913,11 @@ export class ProceduralFaceRig {
         } else {
           delete data.overlayMouthPin;
         }
+        if (this.baseMouthPin) {
+          data.baseMouthPin = this.baseMouthPin;
+        } else {
+          delete data.baseMouthPin;
+        }
       }
     } else if (this.anchors && this.anchors.source === 'saved') {
       data.leftEye = this.anchors.leftEye;
@@ -1750,6 +1942,8 @@ export class ProceduralFaceRig {
     this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
     this.restoreOverlayMouthNeutral();
     this.setInnerHeadMaskActive(false);
+    this.restoreBaseHeadMouthNeutral();
+    this.setBaseMouthActive(false);
   }
 
   public setEnabled(enabled: boolean): void {
@@ -1763,6 +1957,8 @@ export class ProceduralFaceRig {
     } else {
       this.lastRenderSig = '';
       this.overlayLastRenderSig = '';
+      this.baseMouthLastRenderSig = '';
+      this.baseMouthNeedsFullRestore = true;
     }
   }
 
@@ -1773,6 +1969,8 @@ export class ProceduralFaceRig {
         wire.visible = show;
       }
       this.overlayLastRenderSig = '';
+      this.baseMouthLastRenderSig = '';
+      this.baseMouthNeedsFullRestore = true;
     } else {
       this.workCanvasNeedsFullRestore = true;
       this.lastRenderSig = '';
@@ -1790,6 +1988,8 @@ export class ProceduralFaceRig {
     } else {
       this.lastRenderSig = '';
       this.overlayLastRenderSig = '';
+      this.baseMouthLastRenderSig = '';
+      this.baseMouthNeedsFullRestore = true;
     }
   }
 
@@ -1802,6 +2002,7 @@ export class ProceduralFaceRig {
     this.restNarrow = THREE.MathUtils.clamp(value, 0, 1.0);
     this.lastRenderSig = '';
     this.overlayLastRenderSig = '';
+    this.baseMouthLastRenderSig = '';
     if (persist) this.persistState();
   }
 
@@ -3844,6 +4045,267 @@ export class ProceduralFaceRig {
     return true;
   }
 
+  private initBaseHeadMouth(): void {
+    this.disposeBaseHeadMouth();
+    if (!this.usesBaseHeadMouth() || !this.baseMouthPin?.uvRect) return;
+    this.baseMouthInitElapsed = 0;
+    this.baseMouthInitTimer = 0.15;
+    this.baseMouthReady = false;
+    this.baseMouthNeedsFullRestore = true;
+    this.baseMouthLastRenderSig = '';
+    this.initBaseMouthCanvasTexture();
+  }
+
+  private setBaseMouthActive(active: boolean): void {
+    if (active) {
+      if (!this.baseMouthActive && this.baseMouthClonedMaterial !== null) {
+        if (!this.baseMouthOrigMaterial) {
+          this.baseMouthOrigMaterial = this.headMesh.material;
+        }
+        this.headMesh.material = this.baseMouthClonedMaterial;
+        this.baseMouthActive = true;
+      }
+    } else if (this.baseMouthActive && this.baseMouthOrigMaterial !== null) {
+      this.headMesh.material = this.baseMouthOrigMaterial;
+      this.baseMouthActive = false;
+    }
+  }
+
+  private initBaseMouthCanvasTexture(): boolean {
+    if (!this.usesBaseHeadMouth() || !this.baseMouthPin?.uvRect) return false;
+    this.setBaseMouthActive(false);
+
+    const isArray = Array.isArray(this.headMesh.material);
+    const rawList: THREE.Material[] = Array.isArray(this.headMesh.material)
+      ? this.headMesh.material
+      : [this.headMesh.material];
+
+    let sourceMap: THREE.Texture | null = null;
+    for (const m of rawList) {
+      if (
+        (m instanceof THREE.MeshPhongMaterial || m instanceof THREE.MeshStandardMaterial) &&
+        m.map?.image
+      ) {
+        sourceMap = m.map;
+        break;
+      }
+    }
+    if (!sourceMap) return false;
+
+    const img = sourceMap.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap;
+    if (img instanceof HTMLImageElement && (!img.complete || img.naturalWidth === 0)) {
+      return false;
+    }
+
+    const rawW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+    const rawH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+    if (rawW <= 0 || rawH <= 0) return false;
+
+    const maxDim = isMobileDevice() ? 384 : Infinity;
+    const scale = Math.max(rawW, rawH) > maxDim ? maxDim / Math.max(rawW, rawH) : 1;
+    const w = Math.max(1, Math.round(rawW * scale));
+    const h = Math.max(1, Math.round(rawH * scale));
+
+    const origCanvas = document.createElement('canvas');
+    origCanvas.width = w;
+    origCanvas.height = h;
+    const origCtx = origCanvas.getContext('2d', { willReadFrequently: true });
+    if (!origCtx) return false;
+    try {
+      origCtx.drawImage(img, 0, 0, w, h);
+    } catch (err) {
+      console.warn('[face-rig] Failed to draw base head mouth map:', err);
+      return false;
+    }
+
+    const workCanvas = document.createElement('canvas');
+    workCanvas.width = w;
+    workCanvas.height = h;
+    const workCtx = workCanvas.getContext('2d');
+    if (!workCtx) return false;
+    workCtx.drawImage(origCanvas, 0, 0);
+
+    const flipY = sourceMap.flipY;
+    const rect = this.baseMouthPin.uvRect;
+    const toPx = (u: number, v: number) => ({
+      px: Math.min(w - 1, Math.max(0, Math.round(u * (w - 1)))),
+      py: Math.min(h - 1, Math.max(0, Math.round((flipY ? 1 - v : v) * (h - 1)))),
+    });
+    const p1 = toPx(rect.minU, rect.minV);
+    const p2 = toPx(rect.maxU, rect.maxV);
+    const x0 = Math.max(0, Math.min(w - 2, Math.min(p1.px, p2.px)));
+    const y0 = Math.max(0, Math.min(h - 2, Math.min(p1.py, p2.py)));
+    const x1 = Math.max(x0 + 1, Math.min(w - 1, Math.max(p1.px, p2.px)));
+    const y1 = Math.max(y0 + 1, Math.min(h - 1, Math.max(p1.py, p2.py)));
+
+    const orient = this.computeLocalUvOrientationForMesh(
+      this.headMesh,
+      this.baseMouthPin.point,
+      this.headCenter,
+      this.headSize,
+      w,
+      h,
+      flipY
+    );
+
+    const tex = new THREE.CanvasTexture(workCanvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.flipY = flipY;
+    tex.wrapS = sourceMap.wrapS;
+    tex.wrapT = sourceMap.wrapT;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+
+    const clonedList: THREE.Material[] = [];
+    const clonedEditable: Array<
+      THREE.MeshPhongMaterial | THREE.MeshStandardMaterial
+    > = [];
+    for (const rawMat of rawList) {
+      if (
+        rawMat instanceof THREE.MeshPhongMaterial ||
+        rawMat instanceof THREE.MeshStandardMaterial
+      ) {
+        const cloned = rawMat.clone();
+        cloned.map = tex;
+        cloned.needsUpdate = true;
+        clonedList.push(cloned);
+        clonedEditable.push(cloned);
+      } else {
+        clonedList.push(rawMat);
+      }
+    }
+
+    this.baseMouthOrigMaterial = this.headMesh.material;
+    this.baseMouthClonedMaterial = isArray ? clonedList : clonedList[0];
+    this.baseMouthClonedMats = clonedEditable;
+    this.baseMouthOrigCanvas = origCanvas;
+    this.baseMouthWorkCtx = workCtx;
+    this.baseMouthTexture = tex;
+    this.baseMouthTexW = w;
+    this.baseMouthTexH = h;
+    this.baseMouthFlipY = flipY;
+    this.baseMouthBox = {
+      x: x0,
+      y: y0,
+      w: Math.max(2, x1 - x0 + 1),
+      h: Math.max(2, y1 - y0 + 1),
+      ...orient,
+    };
+    this.baseMouthReady = true;
+    this.baseMouthNeedsFullRestore = true;
+    this.baseMouthLastRenderSig = '';
+
+    console.log('[face-rig] base-head-mouth:', {
+      ready: true,
+      size: [w, h],
+      flipY: this.baseMouthFlipY,
+      box: this.baseMouthBox,
+      synced3DIslands: [...this.islandAssignment.mouthIds],
+    });
+    return true;
+  }
+
+  private ensureBaseHeadMouthReady(clampedDt: number): boolean {
+    if (!this.usesBaseHeadMouth()) return true;
+    if (this.baseMouthReady) return true;
+    this.baseMouthInitElapsed += clampedDt;
+    this.baseMouthInitTimer += clampedDt;
+    if (this.baseMouthInitTimer >= 0.15) {
+      this.baseMouthInitTimer = 0;
+      this.initBaseMouthCanvasTexture();
+    }
+    return this.baseMouthReady;
+  }
+
+  private restoreBaseHeadMouthNeutral(): void {
+    if (
+      !this.baseMouthReady ||
+      !this.baseMouthWorkCtx ||
+      !this.baseMouthOrigCanvas ||
+      !this.baseMouthTexture
+    ) {
+      return;
+    }
+    if (this.baseMouthLastRenderSig === '1.000|0') return;
+    this.baseMouthLastRenderSig = '1.000|0';
+    this.baseMouthWorkCtx.clearRect(0, 0, this.baseMouthTexW, this.baseMouthTexH);
+    this.baseMouthWorkCtx.drawImage(this.baseMouthOrigCanvas, 0, 0);
+    this.baseMouthTexture.needsUpdate = true;
+  }
+
+  private renderBaseHeadMouthCanvas(mouthScale: number, drawDebug: boolean): void {
+    if (
+      !this.baseMouthReady ||
+      !this.baseMouthWorkCtx ||
+      !this.baseMouthOrigCanvas ||
+      !this.baseMouthTexture ||
+      !this.baseMouthBox
+    ) {
+      return;
+    }
+
+    const sig = `${mouthScale.toFixed(3)}|${drawDebug ? 1 : 0}`;
+    if (sig === this.baseMouthLastRenderSig) return;
+    this.baseMouthLastRenderSig = sig;
+
+    const ctx = this.baseMouthWorkCtx;
+    const orig = this.baseMouthOrigCanvas;
+    const box = this.baseMouthBox;
+
+    if (this.baseMouthNeedsFullRestore || drawDebug) {
+      ctx.clearRect(0, 0, this.baseMouthTexW, this.baseMouthTexH);
+      ctx.drawImage(orig, 0, 0);
+      this.baseMouthNeedsFullRestore = false;
+    } else {
+      const padX = (box.axis === 'x' ? Math.ceil(box.w * 0.35) : 0) + 4;
+      const padY = (box.axis === 'y' ? Math.ceil(box.h * 0.35) : 0) + 4;
+      const rx = Math.max(0, box.x - padX);
+      const ry = Math.max(0, box.y - padY);
+      const rw = Math.min(this.baseMouthTexW - rx, box.w + padX * 2);
+      const rh = Math.min(this.baseMouthTexH - ry, box.h + padY * 2);
+      ctx.drawImage(orig, rx, ry, rw, rh, rx, ry, rw, rh);
+    }
+
+    if (Math.abs(mouthScale - 1.0) >= 0.002) {
+      this.drawScaledBox(ctx, orig, box, mouthScale, false);
+    }
+
+    if (drawDebug) {
+      ctx.save();
+      ctx.strokeStyle = '#fb7185';
+      ctx.lineWidth = 2;
+      ctx.strokeRect(
+        box.x + 0.5,
+        box.y + 0.5,
+        Math.max(1, box.w - 1),
+        Math.max(1, box.h - 1)
+      );
+      ctx.restore();
+    }
+
+    this.baseMouthTexture.needsUpdate = true;
+  }
+
+  private disposeBaseHeadMouth(): void {
+    this.setBaseMouthActive(false);
+    if (this.baseMouthTexture) {
+      this.baseMouthTexture.dispose();
+      this.baseMouthTexture = null;
+    }
+    for (const mat of this.baseMouthClonedMats) {
+      mat.dispose();
+    }
+    this.baseMouthClonedMats = [];
+    this.baseMouthClonedMaterial = null;
+    this.baseMouthOrigMaterial = null;
+    this.baseMouthOrigCanvas = null;
+    this.baseMouthWorkCtx = null;
+    this.baseMouthBox = null;
+    this.baseMouthReady = false;
+    this.baseMouthNeedsFullRestore = false;
+    this.baseMouthLastRenderSig = '';
+  }
+
   private applyScales(drawDebug: boolean): void {
     const bL = THREE.MathUtils.clamp(this.leftBlink, 0, 1.0);
     const bR = THREE.MathUtils.clamp(this.rightBlink, 0, 1.0);
@@ -3863,7 +4325,13 @@ export class ProceduralFaceRig {
       this.applySurfaceSnapScale(this.rightEyeSnap, rightScale, EYE_MIN_CLEARANCE, true);
       if (this.mouthSnap) {
         this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
-      } else if (this.usesOverlayShellMouth()) {
+      }
+      if (this.usesBaseHeadMouth()) {
+        if (this.enabled && !this.pausedForPinning) {
+          this.setBaseMouthActive(true);
+        }
+        this.renderBaseHeadMouthCanvas(mouthScale, drawDebug);
+      } else if (!this.mouthSnap && this.usesOverlayShellMouth()) {
         if (this.enabled && !this.pausedForPinning) {
           this.setInnerHeadMaskActive(true);
         }
@@ -3886,7 +4354,9 @@ export class ProceduralFaceRig {
   ): void {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
     if (!this.ensure2DReady(clampedDt)) return;
-    if (this.usesOverlayShellMouth()) {
+    if (this.usesBaseHeadMouth()) {
+      this.ensureBaseHeadMouthReady(clampedDt);
+    } else if (this.usesOverlayShellMouth()) {
       this.ensureOverlayReady(clampedDt);
     }
 
@@ -3918,7 +4388,9 @@ export class ProceduralFaceRig {
     const clampedDt = Math.min(Math.max(dt, 0.001), 0.05);
 
     if (!this.ensure2DReady(clampedDt)) return;
-    if (this.usesOverlayShellMouth()) {
+    if (this.usesBaseHeadMouth()) {
+      this.ensureBaseHeadMouthReady(clampedDt);
+    } else if (this.usesOverlayShellMouth()) {
       this.ensureOverlayReady(clampedDt);
     }
 
@@ -4020,6 +4492,7 @@ export class ProceduralFaceRig {
       this.resetIslandPivotsNeutral();
       this.disposeOverlayMouth();
       this.disposeInnerHeadMouthMask();
+      this.disposeBaseHeadMouth();
       this.disposeFeatureClonedMaterials();
       this.leftEyeSnap = null;
       this.rightEyeSnap = null;
