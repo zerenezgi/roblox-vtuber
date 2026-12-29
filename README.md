@@ -1,4 +1,4 @@
-![Roblox VTuber Studio](public/og-image.png)
+![Roblox VTuber Studio](public/og-image.jpg)
 
 # Roblox VTuber Studio
 
@@ -69,7 +69,7 @@ To create a production build:
 npm run build
 ```
 
-For local Roblox `avatar-3d` requests that require authentication, create a `.env` file in the project root:
+**(Optional)** Standard avatar loading does not require an API key. If you want to run authenticated Roblox `avatar-3d` requests locally during testing, you can add a `.env` file in the project root:
 
 ```env
 ROBLOX_API_KEY=your_roblox_open_cloud_api_key
@@ -85,10 +85,6 @@ ROBLOX_API_KEY=your_roblox_open_cloud_api_key
 - WebRTC (`PeerJS`)
 - Vercel Serverless Functions & Web Analytics
 
-## Notes
-
-To exclude your own browser from Vercel Web Analytics, open the app once with `?analytics=off` (re-enable with `?analytics=on`).
-
 ---
 
-Created by **elysion** · [GitHub](https://github.com/zerenezgi/roblox-vtuber-studio) · [YouTube](https://www.youtube.com/@thelysion)
+Created by **elysion** · [YouTube](https://www.youtube.com/@thelysion) · [Instagram](https://www.instagram.com/zeren.md/) · [LinkedIn](https://www.linkedin.com/in/zeren-ezgi-erdogan)
