@@ -63,18 +63,24 @@ interface IndexedPart {
   isHandle: boolean;
 }
 
-interface LayeredSleeveDeformer {
+interface LayeredSuitDeformer {
   mesh: THREE.Mesh;
   origPositions: Float32Array;
-  leftWeights: Float32Array;
-  rightWeights: Float32Array;
+  hasSleeves: boolean;
+  leftWeights: Float32Array | null;
+  rightWeights: Float32Array | null;
   leftPivot: THREE.Vector3;
   rightPivot: THREE.Vector3;
+  hasHead: boolean;
+  headWeights: Float32Array | null;
+  headPivot: THREE.Vector3;
   lastLeftZ: number;
   lastRightZ: number;
+  lastHeadQuat: THREE.Quaternion;
   isDirty: boolean;
 }
 
+const IDENTITY_QUAT = new THREE.Quaternion();
 const MIN_NECK_RATIO = 0.5;
 const MAX_NECK_RATIO = 0.9;
 
@@ -95,7 +101,9 @@ export class AvatarRig {
   private bodyFollowDeg = { yaw: 0, pitch: 0, roll: 0 };
   private swayBlend = 1;
   private hasAutoArms = false;
-  private layeredSleeveDeformers: LayeredSleeveDeformer[] = [];
+  private layeredSuitDeformers: LayeredSuitDeformer[] = [];
+  private readonly tmpHeadQuat = new THREE.Quaternion();
+  private readonly tmpVec = new THREE.Vector3();
   private armSwingPhase = 0;
   private armSpeechBoost = 0;
   private leftArmRot = { x: 0, z: 0 };
@@ -455,7 +463,7 @@ export class AvatarRig {
           this.swayBlend;
 
         // Slightly gentler max cap when deforming unified layered jackets/sweaters
-        const maxOut = this.layeredSleeveDeformers.length > 0 ? 0.2 : 0.3;
+        const maxOut = this.layeredSuitDeformers.some((d) => d.hasSleeves) ? 0.2 : 0.3;
 
         const leftOut = THREE.MathUtils.clamp(
           (idleOut +
@@ -539,12 +547,15 @@ export class AvatarRig {
     if (this.hasAutoArms) {
       this.leftArmPivot.rotation.set(this.leftArmRot.x, 0, this.leftArmRot.z, 'XYZ');
       this.rightArmPivot.rotation.set(this.rightArmRot.x, 0, this.rightArmRot.z, 'XYZ');
-      this.updateLayeredSleeveDeformers(this.leftArmRot.z, this.rightArmRot.z);
     } else {
       this.leftArmPivot.rotation.set(0, 0, 0, 'XYZ');
       this.rightArmPivot.rotation.set(0, 0, 0, 'XYZ');
-      this.updateLayeredSleeveDeformers(0, 0);
     }
+    this.updateLayeredSuitDeformers(
+      this.hasAutoArms ? this.leftArmRot.z : 0,
+      this.hasAutoArms ? this.rightArmRot.z : 0,
+      this.headPivot.quaternion
+    );
 
     // Subtle lateral weight shift matching body roll, plus vertical breathing + mic bounce
     this.root.position.x = -bodyRoll * 0.0022;
@@ -863,8 +874,8 @@ export class AvatarRig {
     };
   }
 
-  private restoreLayeredSleeveDeformers(): void {
-    for (const d of this.layeredSleeveDeformers) {
+  private restoreLayeredSuitDeformers(): void {
+    for (const d of this.layeredSuitDeformers) {
       if (!d.isDirty) continue;
       const posAttr = d.mesh.geometry.getAttribute('position');
       if (posAttr) {
@@ -873,108 +884,193 @@ export class AvatarRig {
       }
       d.lastLeftZ = 0;
       d.lastRightZ = 0;
+      d.lastHeadQuat.identity();
       d.isDirty = false;
     }
   }
 
-  private buildLayeredSleeveDeformers(
+  private buildLayeredSuitDeformers(
     bodyEntries: IndexedPart[],
     armSet: Set<IndexedPart>,
-    autoArms: NonNullable<ReturnType<AvatarRig['detectAutoArms']>>
+    autoArms: ReturnType<AvatarRig['detectAutoArms']>,
+    neckY: number,
+    headCoreBox: THREE.Box3,
+    headPivotPos: THREE.Vector3
   ): void {
-    this.restoreLayeredSleeveDeformers();
-    this.layeredSleeveDeformers = [];
-
-    const {
-      torsoCenterX,
-      torsoHalfW,
-      torsoCenterZ,
-      shoulderY,
-      waistY,
-      leftPivot,
-      rightPivot,
-      leftArmBox,
-      rightArmBox,
-    } = autoArms;
-
-    const minArmY = Math.min(leftArmBox.min.y, rightArmBox.min.y);
-    const maxSleeveY = shoulderY + this.totalHeight * 0.12;
-    const minSleeveY = minArmY - this.totalHeight * 0.14;
-
-    const leftInnerX = torsoCenterX + torsoHalfW * 0.78;
-    const leftOuterX = torsoCenterX + torsoHalfW * 1.18;
-    const rightInnerX = torsoCenterX - torsoHalfW * 0.78;
-    const rightOuterX = torsoCenterX - torsoHalfW * 1.18;
+    this.restoreLayeredSuitDeformers();
+    this.layeredSuitDeformers = [];
 
     const smoothstep = (edge0: number, edge1: number, x: number): number => {
       const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
       return t * t * (3 - 2 * t);
     };
 
+    const headCenter = headCoreBox.getCenter(new THREE.Vector3());
+    const headSize = headCoreBox.getSize(new THREE.Vector3());
+    const headW = Math.max(headSize.x, this.totalHeight * 0.16);
+    const headH = Math.max(headSize.y, this.totalHeight * 0.16);
+    const headD = Math.max(headSize.z, this.totalHeight * 0.16);
+
+    const rx = Math.max(headW * 1.25, this.totalHeight * 0.24);
+    const rzFront = Math.max(headD * 1.35, this.totalHeight * 0.25);
+    const rzBack = Math.max(headD * 0.95, this.totalHeight * 0.18);
+    const yStart = neckY - headH * 0.08;
+    const yEnd = neckY + headH * 0.28;
+
+    const minArmY = autoArms
+      ? Math.min(autoArms.leftArmBox.min.y, autoArms.rightArmBox.min.y)
+      : 0;
+    const maxSleeveY = autoArms ? autoArms.shoulderY + this.totalHeight * 0.12 : 0;
+    const minSleeveY = autoArms ? minArmY - this.totalHeight * 0.14 : 0;
+    const leftInnerX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 0.78 : 0;
+    const leftOuterX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 1.18 : 0;
+    const rightInnerX = autoArms ? autoArms.torsoCenterX - autoArms.torsoHalfW * 0.78 : 0;
+    const rightOuterX = autoArms ? autoArms.torsoCenterX - autoArms.torsoHalfW * 1.18 : 0;
+
     for (const entry of bodyEntries) {
       if (armSet.has(entry)) continue;
-      // Match unified layered jackets/sweaters spanning across torso into both sleeves
-      const spansBothArms =
-        entry.minX < torsoCenterX - torsoHalfW * 0.9 &&
-        entry.maxX > torsoCenterX + torsoHalfW * 0.9;
-      if (!spansBothArms) continue;
-      if (entry.maxY < waistY || entry.minY > shoulderY + this.totalHeight * 0.08) {
-        continue;
-      }
-      if (Math.abs(entry.centerZ - torsoCenterZ) > this.totalHeight * 0.28) continue;
-      if (entry.width > this.totalHeight * 0.95) continue;
+
+      const isSleeveCandidate =
+        autoArms !== null &&
+        entry.minX < autoArms.torsoCenterX - autoArms.torsoHalfW * 0.9 &&
+        entry.maxX > autoArms.torsoCenterX + autoArms.torsoHalfW * 0.9 &&
+        entry.maxY >= autoArms.waistY &&
+        entry.minY <= autoArms.shoulderY + this.totalHeight * 0.08 &&
+        Math.abs(entry.centerZ - autoArms.torsoCenterZ) <= this.totalHeight * 0.28 &&
+        entry.width <= this.totalHeight * 0.95;
+
+      const isHeadCandidate =
+        entry.maxY > neckY + headH * 0.55 &&
+        entry.minX < headCenter.x + headW * 0.35 &&
+        entry.maxX > headCenter.x - headW * 0.35 &&
+        entry.minZ < headCenter.z + headD * 0.35 &&
+        entry.maxZ > headCenter.z - headD * 0.35;
+
+      if (!isSleeveCandidate && !isHeadCandidate) continue;
 
       const posAttr = entry.mesh.geometry.getAttribute('position');
       if (!posAttr || posAttr.count === 0) continue;
 
       const vertCount = posAttr.count;
       const origPositions = new Float32Array(posAttr.array as ArrayLike<number>);
-      const leftWeights = new Float32Array(vertCount);
-      const rightWeights = new Float32Array(vertCount);
-      let activeCount = 0;
 
-      for (let i = 0; i < vertCount; i++) {
-        const vx = origPositions[i * 3];
-        const vy = origPositions[i * 3 + 1];
-        if (vy > maxSleeveY || vy < minSleeveY) continue;
+      let headWeights: Float32Array | null = null;
+      let hasHead = false;
+      if (isHeadCandidate) {
+        const hw = new Float32Array(vertCount);
+        let coreCoverCount = 0;
+        let headActiveCount = 0;
 
-        if (vx > leftInnerX) {
-          const w = smoothstep(leftInnerX, leftOuterX, vx);
-          if (w > 0.001) {
-            leftWeights[i] = w;
-            activeCount++;
+        for (let i = 0; i < vertCount; i++) {
+          const base = i * 3;
+          const vx = origPositions[base];
+          const vy = origPositions[base + 1];
+          const vz = origPositions[base + 2];
+
+          if (
+            vy > neckY + headH * 0.45 &&
+            Math.abs(vx - headCenter.x) < headW * 0.75 &&
+            vz > headCenter.z - headD * 0.45
+          ) {
+            coreCoverCount++;
           }
-        } else if (vx < rightInnerX) {
-          const w = smoothstep(rightInnerX, rightOuterX, vx);
+
+          const wy = smoothstep(yStart, yEnd, vy);
+          if (wy <= 0.001) continue;
+
+          const dx = (vx - headCenter.x) / rx;
+          const dz = (vz - headCenter.z) / (vz >= headCenter.z ? rzFront : rzBack);
+          const wr = 1 - smoothstep(0.8, 1.22, Math.hypot(dx, dz));
+          const w = wy * wr;
           if (w > 0.001) {
-            rightWeights[i] = w;
-            activeCount++;
+            hw[i] = w;
+            headActiveCount++;
           }
+        }
+
+        if (coreCoverCount >= 20 && headActiveCount >= 30) {
+          headWeights = hw;
+          hasHead = true;
         }
       }
 
-      if (activeCount > 0) {
-        this.layeredSleeveDeformers.push({
+      let leftWeights: Float32Array | null = null;
+      let rightWeights: Float32Array | null = null;
+      let hasSleeves = false;
+      if (isSleeveCandidate && autoArms !== null) {
+        const lw = new Float32Array(vertCount);
+        const rw = new Float32Array(vertCount);
+        let sleeveActiveCount = 0;
+
+        for (let i = 0; i < vertCount; i++) {
+          const base = i * 3;
+          const vx = origPositions[base];
+          const vy = origPositions[base + 1];
+          if (vy > maxSleeveY || vy < minSleeveY) continue;
+
+          const headBlendOut = hasHead && headWeights ? 1 - headWeights[i] : 1;
+          if (headBlendOut <= 0.001) continue;
+
+          if (vx > leftInnerX) {
+            const w = smoothstep(leftInnerX, leftOuterX, vx) * headBlendOut;
+            if (w > 0.001) {
+              lw[i] = w;
+              sleeveActiveCount++;
+            }
+          } else if (vx < rightInnerX) {
+            const w = smoothstep(rightInnerX, rightOuterX, vx) * headBlendOut;
+            if (w > 0.001) {
+              rw[i] = w;
+              sleeveActiveCount++;
+            }
+          }
+        }
+
+        if (sleeveActiveCount > 0) {
+          leftWeights = lw;
+          rightWeights = rw;
+          hasSleeves = true;
+        }
+      }
+
+      if (hasSleeves || hasHead) {
+        this.layeredSuitDeformers.push({
           mesh: entry.mesh,
           origPositions,
+          hasSleeves,
           leftWeights,
           rightWeights,
-          leftPivot: leftPivot.clone(),
-          rightPivot: rightPivot.clone(),
+          leftPivot: autoArms ? autoArms.leftPivot.clone() : new THREE.Vector3(),
+          rightPivot: autoArms ? autoArms.rightPivot.clone() : new THREE.Vector3(),
+          hasHead,
+          headWeights,
+          headPivot: headPivotPos.clone(),
           lastLeftZ: 0,
           lastRightZ: 0,
+          lastHeadQuat: new THREE.Quaternion(),
           isDirty: false,
         });
       }
     }
   }
 
-  private updateLayeredSleeveDeformers(leftZ: number, rightZ: number): void {
-    if (this.layeredSleeveDeformers.length === 0) return;
-    const isNeutral = Math.abs(leftZ) < 0.0005 && Math.abs(rightZ) < 0.0005;
+  private updateLayeredSuitDeformers(
+    leftZ: number,
+    rightZ: number,
+    headQuat: THREE.Quaternion
+  ): void {
+    if (this.layeredSuitDeformers.length === 0) return;
+    const armsNeutral = Math.abs(leftZ) < 0.0005 && Math.abs(rightZ) < 0.0005;
+    const headNeutral =
+      Math.abs(headQuat.x) < 0.0005 &&
+      Math.abs(headQuat.y) < 0.0005 &&
+      Math.abs(headQuat.z) < 0.0005;
 
-    for (const d of this.layeredSleeveDeformers) {
-      if (isNeutral) {
+    for (const d of this.layeredSuitDeformers) {
+      const effArmsNeutral = !d.hasSleeves || armsNeutral;
+      const effHeadNeutral = !d.hasHead || headNeutral;
+
+      if (effArmsNeutral && effHeadNeutral) {
         if (d.isDirty) {
           const posAttr = d.mesh.geometry.getAttribute('position');
           if (posAttr) {
@@ -983,19 +1079,25 @@ export class AvatarRig {
           }
           d.lastLeftZ = 0;
           d.lastRightZ = 0;
+          d.lastHeadQuat.identity();
           d.isDirty = false;
         }
         continue;
       }
 
-      if (
-        Math.abs(leftZ - d.lastLeftZ) < 0.0005 &&
-        Math.abs(rightZ - d.lastRightZ) < 0.0005
-      ) {
+      const armsUnchanged =
+        !d.hasSleeves ||
+        (Math.abs(leftZ - d.lastLeftZ) < 0.0005 &&
+          Math.abs(rightZ - d.lastRightZ) < 0.0005);
+      const headUnchanged =
+        !d.hasHead || 1 - Math.abs(d.lastHeadQuat.dot(headQuat)) < 1e-6;
+      if (armsUnchanged && headUnchanged) {
         continue;
       }
+
       d.lastLeftZ = leftZ;
       d.lastRightZ = rightZ;
+      d.lastHeadQuat.copy(headQuat);
 
       const posAttr = d.mesh.geometry.getAttribute('position');
       if (!posAttr) continue;
@@ -1003,33 +1105,56 @@ export class AvatarRig {
       const orig = d.origPositions;
       const lw = d.leftWeights;
       const rw = d.rightWeights;
+      const hw = d.headWeights;
       const lpx = d.leftPivot.x;
       const lpy = d.leftPivot.y;
       const rpx = d.rightPivot.x;
       const rpy = d.rightPivot.y;
-      const vertCount = lw.length;
+      const hpx = d.headPivot.x;
+      const hpy = d.headPivot.y;
+      const hpz = d.headPivot.z;
+      const vertCount = Math.floor(orig.length / 3);
 
       for (let i = 0; i < vertCount; i++) {
-        const wL = lw[i];
-        const wR = rw[i];
+        const wL = lw ? lw[i] : 0;
+        const wR = rw ? rw[i] : 0;
+        const wH = hw ? hw[i] : 0;
+        if (wL === 0 && wR === 0 && wH === 0) continue;
+
         const base = i * 3;
-        if (wL > 0) {
+        let x = orig[base];
+        let y = orig[base + 1];
+        let z = orig[base + 2];
+
+        if (wL > 0 && !armsNeutral) {
           const angle = leftZ * wL;
           const cos = Math.cos(angle);
           const sin = Math.sin(angle);
-          const dx = orig[base] - lpx;
-          const dy = orig[base + 1] - lpy;
-          arr[base] = lpx + dx * cos - dy * sin;
-          arr[base + 1] = lpy + dx * sin + dy * cos;
-        } else if (wR > 0) {
+          const dx = x - lpx;
+          const dy = y - lpy;
+          x = lpx + dx * cos - dy * sin;
+          y = lpy + dx * sin + dy * cos;
+        } else if (wR > 0 && !armsNeutral) {
           const angle = rightZ * wR;
           const cos = Math.cos(angle);
           const sin = Math.sin(angle);
-          const dx = orig[base] - rpx;
-          const dy = orig[base + 1] - rpy;
-          arr[base] = rpx + dx * cos - dy * sin;
-          arr[base + 1] = rpy + dx * sin + dy * cos;
+          const dx = x - rpx;
+          const dy = y - rpy;
+          x = rpx + dx * cos - dy * sin;
+          y = rpy + dx * sin + dy * cos;
         }
+
+        if (wH > 0 && !headNeutral) {
+          this.tmpHeadQuat.copy(IDENTITY_QUAT).slerp(headQuat, wH);
+          this.tmpVec.set(x - hpx, y - hpy, z - hpz).applyQuaternion(this.tmpHeadQuat);
+          x = hpx + this.tmpVec.x;
+          y = hpy + this.tmpVec.y;
+          z = hpz + this.tmpVec.z;
+        }
+
+        arr[base] = x;
+        arr[base + 1] = y;
+        arr[base + 2] = z;
       }
 
       posAttr.needsUpdate = true;
@@ -1078,8 +1203,23 @@ export class AvatarRig {
       entry.mesh.visible = !(this.headAccessoriesHidden && entry.isHandle);
     }
 
-    this.restoreLayeredSleeveDeformers();
-    this.layeredSleeveDeformers = [];
+    this.restoreLayeredSuitDeformers();
+    this.layeredSuitDeformers = [];
+
+    const headCoreBox = new THREE.Box3();
+    for (const entry of pivotSource) {
+      entry.mesh.geometry.computeBoundingBox();
+      if (entry.mesh.geometry.boundingBox) {
+        headCoreBox.union(entry.mesh.geometry.boundingBox);
+      }
+    }
+    if (headCoreBox.isEmpty()) {
+      const half = this.totalHeight * 0.09;
+      headCoreBox.set(
+        new THREE.Vector3(pivotX - half, neckY + this.totalHeight * 0.01, pivotZ - half),
+        new THREE.Vector3(pivotX + half, neckY + this.totalHeight * 0.19, pivotZ + half)
+      );
+    }
 
     const autoArms = this.detectAutoArms(bodyEntries, neckY, pivotX, pivotZ);
     const armSet = new Set<IndexedPart>();
@@ -1110,12 +1250,19 @@ export class AvatarRig {
         );
         entry.mesh.visible = true;
       }
-
-      this.buildLayeredSleeveDeformers(bodyEntries, armSet, autoArms);
     } else {
       this.leftArmPivot.position.set(0, 0, 0);
       this.rightArmPivot.position.set(0, 0, 0);
     }
+
+    this.buildLayeredSuitDeformers(
+      bodyEntries,
+      armSet,
+      autoArms,
+      neckY,
+      headCoreBox,
+      this.headPivot.position
+    );
 
     for (const entry of bodyEntries) {
       if (armSet.has(entry)) continue;
@@ -1130,6 +1277,11 @@ export class AvatarRig {
       this.leftArmPivot.rotation.copy(prevLeftArmRot);
       this.rightArmPivot.rotation.copy(prevRightArmRot);
     }
+    this.updateLayeredSuitDeformers(
+      this.hasAutoArms ? this.leftArmRot.z : 0,
+      this.hasAutoArms ? this.rightArmRot.z : 0,
+      this.headPivot.quaternion
+    );
     this.root.updateMatrixWorld(true);
     this.onRebuildCallback?.();
   }

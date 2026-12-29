@@ -113,6 +113,17 @@ interface SurfaceSnapGroup {
   debugWire: THREE.LineSegments | null;
 }
 
+interface BaseMouthVertexDeformer {
+  origPositions: Float32Array;
+  indices: Uint32Array;
+  weights: Float32Array;
+  origSurfaceZ: Float32Array;
+  grid: HeadFrontSurfaceGrid | null;
+  pivotY: number;
+  lastAppliedScale: number;
+  isDirty: boolean;
+}
+
 const STORAGE_PREFIX = 'roblox-vtuber:face-pins:v3:';
 const BLINK_THRESHOLD = 0.42;
 const BLINK_HOLD_SECONDS = 0.07;
@@ -309,6 +320,7 @@ export class ProceduralFaceRig {
   private baseMouthInitElapsed = 0;
   private baseMouthLastRenderSig = '';
   private baseMouthNeedsFullRestore = false;
+  private baseMouthVertexDeformer: BaseMouthVertexDeformer | null = null;
 
   // --- 2D Canvas fallback state ---
   private readonly frontUvMin = new THREE.Vector2(0, 0);
@@ -1095,6 +1107,7 @@ export class ProceduralFaceRig {
   private rebuildIslandPivots(): void {
     this.setInnerHeadMaskActive(false);
     this.setBaseMouthActive(false);
+    this.restoreBaseHeadMouthNeutral();
     this.restoreSurfaceSnapGroup(this.overlayMouthAccentSnap);
     this.overlayMouthAccentSnap = null;
     this.restoreSurfaceSnapGroup(this.leftEyeSnap);
@@ -4047,13 +4060,218 @@ export class ProceduralFaceRig {
 
   private initBaseHeadMouth(): void {
     this.disposeBaseHeadMouth();
-    if (!this.usesBaseHeadMouth() || !this.baseMouthPin?.uvRect) return;
+    if (!this.usesBaseHeadMouth() || !this.baseMouthPin) return;
     this.baseMouthInitElapsed = 0;
     this.baseMouthInitTimer = 0.15;
     this.baseMouthReady = false;
     this.baseMouthNeedsFullRestore = true;
     this.baseMouthLastRenderSig = '';
+    if (
+      this.baseMouthPin.bounds3D &&
+      this.tryInitBaseMouthVertexDeformer(this.baseMouthPin.bounds3D)
+    ) {
+      return;
+    }
     this.initBaseMouthCanvasTexture();
+  }
+
+  private tryInitBaseMouthVertexDeformer(bounds3D: {
+    min: Vec3Tuple;
+    max: Vec3Tuple;
+  }): boolean {
+    const posAttr = this.headMesh.geometry.getAttribute('position');
+    const normAttr = this.headMesh.geometry.getAttribute('normal');
+    const uvAttr = this.headMesh.geometry.getAttribute('uv');
+    if (!posAttr || !normAttr || posAttr.count < 3) return false;
+
+    const vertCount = posAttr.count;
+    interface SpatialGroup {
+      x: number;
+      y: number;
+      z: number;
+      normZSum: number;
+      indices: number[];
+      hasUvSeam: boolean;
+      firstU: number;
+      firstV: number;
+      hasUv: boolean;
+    }
+
+    const groups = new Map<string, SpatialGroup>();
+    for (let i = 0; i < vertCount; i++) {
+      const x = posAttr.getX(i);
+      const y = posAttr.getY(i);
+      const z = posAttr.getZ(i);
+      const nz = normAttr.getZ(i);
+      const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
+      const u = uvAttr ? uvAttr.getX(i) : 0;
+      const v = uvAttr ? uvAttr.getY(i) : 0;
+
+      let g = groups.get(key);
+      if (!g) {
+        g = {
+          x,
+          y,
+          z,
+          normZSum: nz,
+          indices: [i],
+          hasUvSeam: false,
+          firstU: u,
+          firstV: v,
+          hasUv: Boolean(uvAttr),
+        };
+        groups.set(key, g);
+      } else {
+        g.normZSum += nz;
+        g.indices.push(i);
+        if (
+          g.hasUv &&
+          !g.hasUvSeam &&
+          Math.hypot(u - g.firstU, v - g.firstV) > 0.05
+        ) {
+          g.hasUvSeam = true;
+        }
+      }
+    }
+
+    const padCheck = 0.015;
+    const minCheckX = bounds3D.min.x - padCheck;
+    const maxCheckX = bounds3D.max.x + padCheck;
+    const minCheckY = bounds3D.min.y - padCheck;
+    const maxCheckY = bounds3D.max.y + padCheck;
+
+    let seamSpatialCount = 0;
+    let frontSpatialCount = 0;
+    for (const g of groups.values()) {
+      const avgNormZ = g.normZSum / g.indices.length;
+      if (avgNormZ <= 0.2 || g.z <= this.headCenter.z) continue;
+      if (
+        g.x < minCheckX ||
+        g.x > maxCheckX ||
+        g.y < minCheckY ||
+        g.y > maxCheckY
+      ) {
+        continue;
+      }
+      frontSpatialCount++;
+      if (g.hasUvSeam) {
+        seamSpatialCount++;
+      }
+    }
+
+    const shouldActivate =
+      seamSpatialCount >= 4 ||
+      (!this.baseMouthPin?.uvRect && frontSpatialCount >= 8);
+    if (!shouldActivate) return false;
+
+    const cx = (bounds3D.min.x + bounds3D.max.x) * 0.5;
+    const cy = (bounds3D.min.y + bounds3D.max.y) * 0.5;
+    const halfW = Math.max((bounds3D.max.x - bounds3D.min.x) * 0.5, 0.04);
+    const halfH = Math.max((bounds3D.max.y - bounds3D.min.y) * 0.5, 0.03);
+    const pivotY = this.mouthSnap ? this.mouthSnap.pivotY : cy;
+
+    const gridBox = new THREE.Box3(
+      new THREE.Vector3(
+        bounds3D.min.x - halfW * 0.4,
+        bounds3D.min.y - halfH * 0.6,
+        bounds3D.min.z
+      ),
+      new THREE.Vector3(
+        bounds3D.max.x + halfW * 0.4,
+        bounds3D.max.y + halfH * 0.6,
+        bounds3D.max.z
+      )
+    );
+    const grid = this.buildHeadFrontSurfaceGrid(gridBox);
+
+    const smoothstep = (edge0: number, edge1: number, x: number): number => {
+      const t = THREE.MathUtils.clamp((x - edge0) / (edge1 - edge0), 0, 1);
+      return t * t * (3 - 2 * t);
+    };
+
+    const indicesList: number[] = [];
+    const weightsList: number[] = [];
+    const origSurfList: number[] = [];
+
+    for (const g of groups.values()) {
+      const avgNormZ = g.normZSum / g.indices.length;
+      if (avgNormZ <= 0.15 || g.z <= this.headCenter.z) continue;
+      const nx = Math.abs(g.x - cx) / halfW;
+      const ny = Math.abs(g.y - cy) / halfH;
+      if (nx >= 1.25 || ny >= 1.35) continue;
+
+      const wx = 1 - smoothstep(0.85, 1.25, nx);
+      const wy = 1 - smoothstep(0.85, 1.35, ny);
+      const wf = smoothstep(0.15, 0.45, avgNormZ);
+      const w = wx * wy * wf;
+      if (w <= 0.002) continue;
+
+      const sOrig = this.sampleHeadFrontZ(grid, g.x, g.y);
+      for (const idx of g.indices) {
+        indicesList.push(idx);
+        weightsList.push(w);
+        origSurfList.push(sOrig);
+      }
+    }
+
+    if (indicesList.length === 0) return false;
+
+    const origPositions = new Float32Array(posAttr.array as ArrayLike<number>);
+    this.baseMouthVertexDeformer = {
+      origPositions,
+      indices: Uint32Array.from(indicesList),
+      weights: Float32Array.from(weightsList),
+      origSurfaceZ: Float32Array.from(origSurfList),
+      grid,
+      pivotY,
+      lastAppliedScale: Number.NaN,
+      isDirty: false,
+    };
+    this.baseMouthReady = true;
+
+    console.log('[face-rig] base-head-mouth-3d-deform:', {
+      affectedVerts: indicesList.length,
+      seamSpatialCount,
+      pivotY: Number(pivotY.toFixed(3)),
+      synced3DIslands: [...this.islandAssignment.mouthIds],
+    });
+    return true;
+  }
+
+  private applyBaseMouthVertexScale(mouthScale: number): void {
+    const d = this.baseMouthVertexDeformer;
+    if (!d || Math.abs(mouthScale - d.lastAppliedScale) < 0.0005) return;
+    d.lastAppliedScale = mouthScale;
+
+    const posAttr = this.headMesh.geometry.getAttribute('position');
+    if (!posAttr) return;
+    const arr = posAttr.array as Float32Array;
+    const orig = d.origPositions;
+    const indices = d.indices;
+    const weights = d.weights;
+    const origSurf = d.origSurfaceZ;
+
+    for (let k = 0; k < indices.length; k++) {
+      const idx = indices[k];
+      const base = idx * 3;
+      const w = weights[k];
+      const ox = orig[base];
+      const oy = orig[base + 1];
+      const oz = orig[base + 2];
+      const effScale = 1 + (mouthScale - 1) * w;
+      const ny = d.pivotY + (oy - d.pivotY) * effScale;
+      const sOrig = origSurf[k];
+      const sNew = this.sampleHeadFrontZ(d.grid, ox, ny);
+      const nz =
+        Number.isFinite(sOrig) && Number.isFinite(sNew) ? oz + (sNew - sOrig) : oz;
+
+      arr[base] = ox;
+      arr[base + 1] = ny;
+      arr[base + 2] = nz;
+    }
+
+    posAttr.needsUpdate = true;
+    d.isDirty = true;
   }
 
   private setBaseMouthActive(active: boolean): void {
@@ -4218,6 +4436,17 @@ export class ProceduralFaceRig {
   }
 
   private restoreBaseHeadMouthNeutral(): void {
+    if (this.baseMouthVertexDeformer?.isDirty) {
+      const posAttr = this.headMesh.geometry.getAttribute('position');
+      if (posAttr) {
+        (posAttr.array as Float32Array).set(
+          this.baseMouthVertexDeformer.origPositions
+        );
+        posAttr.needsUpdate = true;
+      }
+      this.baseMouthVertexDeformer.lastAppliedScale = Number.NaN;
+      this.baseMouthVertexDeformer.isDirty = false;
+    }
     if (
       !this.baseMouthReady ||
       !this.baseMouthWorkCtx ||
@@ -4287,6 +4516,8 @@ export class ProceduralFaceRig {
   }
 
   private disposeBaseHeadMouth(): void {
+    this.restoreBaseHeadMouthNeutral();
+    this.baseMouthVertexDeformer = null;
     this.setBaseMouthActive(false);
     if (this.baseMouthTexture) {
       this.baseMouthTexture.dispose();
@@ -4327,10 +4558,14 @@ export class ProceduralFaceRig {
         this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
       }
       if (this.usesBaseHeadMouth()) {
-        if (this.enabled && !this.pausedForPinning) {
-          this.setBaseMouthActive(true);
+        if (this.baseMouthVertexDeformer) {
+          this.applyBaseMouthVertexScale(mouthScale);
+        } else {
+          if (this.enabled && !this.pausedForPinning) {
+            this.setBaseMouthActive(true);
+          }
+          this.renderBaseHeadMouthCanvas(mouthScale, drawDebug);
         }
-        this.renderBaseHeadMouthCanvas(mouthScale, drawDebug);
       } else if (!this.mouthSnap && this.usesOverlayShellMouth()) {
         if (this.enabled && !this.pausedForPinning) {
           this.setInnerHeadMaskActive(true);
