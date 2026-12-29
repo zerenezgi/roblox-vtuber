@@ -33,6 +33,7 @@ import {
 } from './sync/syncClient';
 import { FaceTracker } from './tracking/faceTracker';
 import { MicTracker } from './tracking/micTracker';
+import { isMobileDevice } from './utils/mobile';
 
 type TabId = 'avatar' | 'tracking' | 'audio' | 'scene';
 
@@ -339,8 +340,38 @@ function runOverlayMode(): void {
 }
 
 function runControlMode(): void {
+  // Handle URL-based self-device analytics exclusion before injecting Vercel Web Analytics
+  let analyticsNotice: string | null = null;
+  const analyticsParam = urlParams.get('analytics')?.trim().toLowerCase();
+  if (analyticsParam === 'off') {
+    try {
+      window.localStorage.setItem('ignore_analytics', '1');
+    } catch {
+      // Ignore storage access errors
+    }
+    analyticsNotice = 'Analytics disabled on this device.';
+  } else if (analyticsParam === 'on') {
+    try {
+      window.localStorage.removeItem('ignore_analytics');
+    } catch {
+      // Ignore storage access errors
+    }
+    analyticsNotice = 'Analytics enabled on this device.';
+  }
+
   // Track analytics only in the main control studio (not /overlay OBS sources)
-  inject();
+  inject({
+    beforeSend(event) {
+      try {
+        if (window.localStorage.getItem('ignore_analytics') === '1') {
+          return null;
+        }
+      } catch {
+        // Ignore storage access errors
+      }
+      return event;
+    },
+  });
   app!.innerHTML = `
   <div id="viewport" class="viewport" data-bg="paper"></div>
 
@@ -363,6 +394,8 @@ function runControlMode(): void {
   <div id="rec-countdown" class="rec-countdown" hidden aria-live="assertive">
     <span id="rec-countdown-num" class="rec-countdown-num">3</span>
   </div>
+
+  <div id="notice-toast" class="notice-toast" role="status" aria-live="polite" hidden></div>
 
   <div id="top-left-bar" class="top-left-bar">
     <button id="help-trigger" class="help-trigger" type="button" aria-label="Open How to Use guide">
@@ -1040,6 +1073,7 @@ function runControlMode(): void {
   const floatingRecStopBtn = document.querySelector<HTMLButtonElement>('#floating-rec-stop-btn')!;
   const recCountdownEl = document.querySelector<HTMLDivElement>('#rec-countdown')!;
   const recCountdownNum = document.querySelector<HTMLSpanElement>('#rec-countdown-num')!;
+  const noticeToast = document.querySelector<HTMLDivElement>('#notice-toast')!;
 
   const allSliders = Array.from(
     document.querySelectorAll<HTMLInputElement>('input[type="range"].slider')
@@ -1092,7 +1126,7 @@ function runControlMode(): void {
   let bgImageUrl: string | null = loadBackgroundImage();
   let bgImageObjectUrl: string | null = null;
   let guideEnabled = false;
-  let previewEnabled = appSettings.previewEnabled;
+  let previewEnabled = isMobileDevice() ? false : appSettings.previewEnabled;
   let isLoading = false;
   let isStartingWebcam = false;
   let lastStatusUpdateMs = 0;
@@ -1960,7 +1994,7 @@ function runControlMode(): void {
   mirrorBtn.setAttribute('aria-pressed', String(appSettings.mirror));
   webcamVideo.classList.toggle('mirrored', appSettings.mirror);
 
-  previewEnabled = appSettings.previewEnabled;
+  previewEnabled = isMobileDevice() ? false : appSettings.previewEnabled;
   previewBtn.classList.toggle('active', previewEnabled);
   previewBtn.setAttribute('aria-pressed', String(previewEnabled));
 
@@ -3011,6 +3045,16 @@ function runControlMode(): void {
     micTracker.stop();
     viewer.dispose();
   });
+
+  // Show analytics opt-out/opt-in confirmation briefly even while auto-loading avatar
+  if (analyticsNotice) {
+    setStatus(analyticsNotice, 'ok');
+    noticeToast.textContent = analyticsNotice;
+    noticeToast.hidden = false;
+    window.setTimeout(() => {
+      noticeToast.hidden = true;
+    }, 3500);
+  }
 
   // Auto-start the onboarding tour on first visit
   if (!appSettings.onboardingDone) {
