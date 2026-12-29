@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { splitGeometryIntoIslands, type MeshIsland } from './meshIslands';
+import { isMobileDevice } from '../utils/mobile';
 
 export type FaceRigMode = '3d-islands' | '2d-canvas';
 
@@ -1942,9 +1943,15 @@ export class ProceduralFaceRig {
       return false;
     }
 
-    const w = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
-    const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
-    if (w <= 0 || h <= 0) return false;
+    const rawW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+    const rawH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+    if (rawW <= 0 || rawH <= 0) return false;
+
+    const maxDim = isMobileDevice() ? 384 : Infinity;
+    const scale =
+      Math.max(rawW, rawH) > maxDim ? maxDim / Math.max(rawW, rawH) : 1;
+    const w = Math.max(1, Math.round(rawW * scale));
+    const h = Math.max(1, Math.round(rawH * scale));
 
     const origCanvas = document.createElement('canvas');
     origCanvas.width = w;
@@ -2151,9 +2158,15 @@ export class ProceduralFaceRig {
       return false;
     }
 
-    const w = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
-    const h = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
-    if (w <= 0 || h <= 0) return false;
+    const rawW = img instanceof HTMLImageElement ? img.naturalWidth : img.width;
+    const rawH = img instanceof HTMLImageElement ? img.naturalHeight : img.height;
+    if (rawW <= 0 || rawH <= 0) return false;
+
+    const maxDim = isMobileDevice() ? 384 : Infinity;
+    const scale =
+      Math.max(rawW, rawH) > maxDim ? maxDim / Math.max(rawW, rawH) : 1;
+    const w = Math.max(1, Math.round(rawW * scale));
+    const h = Math.max(1, Math.round(rawH * scale));
 
     const origCanvas = document.createElement('canvas');
     origCanvas.width = w;

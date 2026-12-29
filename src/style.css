@@ -76,6 +76,7 @@ body,
   margin: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   overflow: hidden;
   background: var(--bg);
   color: var(--text);
@@ -97,6 +98,7 @@ textarea {
   inset: 0;
   width: 100%;
   height: 100%;
+  height: 100dvh;
   background: var(--bg);
 }
 
@@ -180,6 +182,7 @@ body.overlay-mode .viewport-bg-img {
   width: 344px;
   max-width: calc(100vw - 32px);
   max-height: calc(100vh - 40px);
+  max-height: calc(100dvh - 40px);
   display: flex;
   flex-direction: column;
   background: var(--panel);
@@ -1612,24 +1615,121 @@ input[type='range'].slider::-moz-range-thumb {
   }
 }
 
-@media (max-width: 720px) {
-  .folder-window {
-    top: 12px;
-    right: 12px;
-    width: calc(100vw - 24px);
-    max-height: calc(100vh - 24px);
-  }
-
+@media (max-width: 768px) {
   .top-left-bar {
-    top: auto;
-    bottom: 14px;
-    left: 14px;
-  }
-
-  .tour-card {
     top: 12px;
     left: 12px;
-    width: calc(100vw - 24px);
+    bottom: auto;
+    gap: 6px;
+  }
+
+  .help-trigger,
+  .about-trigger {
+    height: 32px;
+    font-size: 12px;
+  }
+
+  .help-trigger {
+    padding: 0 10px 0 7px;
+    gap: 5px;
+  }
+
+  .about-trigger {
+    padding: 0 10px;
+  }
+
+  .help-q {
+    width: 18px;
+    height: 18px;
+    font-size: 11px;
+  }
+
+  .floating-toggle {
+    top: 12px;
+    right: 12px;
+    height: 32px;
+    padding: 0 11px;
+    font-size: 12px;
+  }
+
+  .floating-rec-pill {
+    top: 12px;
+    left: 12px;
+    height: 32px;
+    font-size: 12px;
+  }
+
+  /* Bottom sheet occupying bottom ~45% so the 3D avatar stays clear above */
+  .folder-window {
+    top: auto;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    max-width: 100%;
+    height: 45dvh;
+    max-height: 45dvh;
+    border-radius: 16px 16px 0 0;
+    border-left: none;
+    border-right: none;
+    border-bottom: none;
+    box-shadow: 0 -4px 20px rgba(0, 0, 0, 0.08);
+  }
+
+  .folder-tabs {
+    padding: 6px;
+    gap: 2px;
+  }
+
+  .folder-tab-btn {
+    height: 42px;
+    min-width: 0;
+    padding: 3px 2px;
+    gap: 2px;
+  }
+
+  .folder-tab-btn svg {
+    width: 17px;
+    height: 17px;
+  }
+
+  .tab-btn-label {
+    font-size: 10px;
+    white-space: nowrap;
+  }
+
+  .folder-body {
+    padding: 12px 14px 16px;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  /* Place tour card safely in upper area above the 45dvh bottom sheet */
+  .tour-card {
+    top: 52px;
+    left: 12px;
+    right: 12px;
+    width: auto;
+    max-width: none;
+    max-height: calc(55dvh - 64px);
+    overflow-y: auto;
+  }
+
+  .tour-top {
+    padding: 8px 12px;
+  }
+
+  .tour-body {
+    padding: 10px 12px 12px;
+    gap: 8px;
+  }
+
+  .preview-card {
+    top: 52px;
+    right: 12px;
+    left: auto;
+    bottom: auto;
+    width: 112px;
+    height: 84px;
   }
 
   .social-grid {

@@ -1,3 +1,4 @@
+import { inject } from '@vercel/analytics';
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
@@ -338,6 +339,8 @@ function runOverlayMode(): void {
 }
 
 function runControlMode(): void {
+  // Track analytics only in the main control studio (not /overlay OBS sources)
+  inject();
   app!.innerHTML = `
   <div id="viewport" class="viewport" data-bg="paper"></div>
 

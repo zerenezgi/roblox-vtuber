@@ -1,5 +1,6 @@
 import { FaceLandmarker, FilesetResolver } from '@mediapipe/tasks-vision';
 import * as THREE from 'three';
+import { isMobileDevice } from '../utils/mobile';
 
 const WASM_URL =
   'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.5.0/wasm';
@@ -36,6 +37,9 @@ export class FaceTracker {
   private delegate: 'GPU' | 'CPU' | null = null;
   private mirror = true;
   private lastVideoTime = -1;
+  private mobileMode = false;
+  private lastDetectMs = 0;
+  private isDetecting = false;
 
   private rawPose: HeadPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
   private neutralOffset: HeadPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
@@ -127,13 +131,21 @@ export class FaceTracker {
     }
 
     onStatus?.('Requesting webcam...');
+    this.mobileMode = isMobileDevice();
     const stream = await navigator.mediaDevices.getUserMedia({
-      video: {
-        width: { ideal: 480 },
-        height: { ideal: 360 },
-        frameRate: { ideal: 30, max: 30 },
-        facingMode: 'user',
-      },
+      video: this.mobileMode
+        ? {
+            width: { ideal: 320 },
+            height: { ideal: 240 },
+            frameRate: { ideal: 24, max: 24 },
+            facingMode: 'user',
+          }
+        : {
+            width: { ideal: 480 },
+            height: { ideal: 360 },
+            frameRate: { ideal: 30, max: 30 },
+            facingMode: 'user',
+          },
       audio: false,
     });
 
@@ -157,6 +169,8 @@ export class FaceTracker {
     this.overlayCanvas = overlayCanvas;
     this.overlayCtx = overlayCanvas.getContext('2d');
     this.lastVideoTime = -1;
+    this.lastDetectMs = 0;
+    this.isDetecting = false;
     this.fpsFrameCount = 0;
     this.fpsWindowStartMs = performance.now();
     this.currentFps = 0;
@@ -165,7 +179,7 @@ export class FaceTracker {
   }
 
   public processFrame(drawPreview: boolean): FaceTrackingState {
-    if (!this.active || !this.landmarker || !this.videoEl) {
+    if (!this.active || !this.landmarker || !this.videoEl || this.isDetecting) {
       return this.getState();
     }
 
@@ -174,9 +188,21 @@ export class FaceTracker {
       return this.getState();
     }
 
-    this.lastVideoTime = video.currentTime;
     const nowMs = performance.now();
-    const result = this.landmarker.detectForVideo(video, nowMs);
+    // Throttle inference to ~16 Hz on mobile so 3D rendering & lerp stay smooth
+    if (this.mobileMode && nowMs - this.lastDetectMs < 60) {
+      return this.getState();
+    }
+
+    this.lastVideoTime = video.currentTime;
+    this.lastDetectMs = nowMs;
+    this.isDetecting = true;
+    let result: ReturnType<FaceLandmarker['detectForVideo']>;
+    try {
+      result = this.landmarker.detectForVideo(video, nowMs);
+    } finally {
+      this.isDetecting = false;
+    }
 
     // Update rolling inference FPS over ~500ms window
     this.fpsFrameCount++;

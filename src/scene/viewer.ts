@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { AvatarFramingMetrics } from '../roblox/rig';
+import { isMobileDevice } from '../utils/mobile';
 
 export type BackgroundMode =
   | 'paper'
@@ -214,7 +215,7 @@ export class AvatarViewer {
       alpha: true,
       preserveDrawingBuffer: false,
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(width, height);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     // Keep neutral-cool whites crisp and prevent chroma/dark backgrounds from shifting
@@ -862,11 +863,16 @@ export class AvatarViewer {
     }
   };
 
+  private getTargetPixelRatio(): number {
+    return Math.min(window.devicePixelRatio || 1, isMobileDevice() ? 1.25 : 2);
+  }
+
   private handleResize = (): void => {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
+    this.renderer.setPixelRatio(this.getTargetPixelRatio());
     this.renderer.setSize(width, height);
     this.updateBgTextureCover();
   };
