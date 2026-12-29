@@ -80,6 +80,12 @@ interface LayeredSuitDeformer {
   isDirty: boolean;
 }
 
+interface ArmSegment {
+  start: THREE.Vector3;
+  end: THREE.Vector3;
+  radius: number;
+}
+
 const IDENTITY_QUAT = new THREE.Quaternion();
 const MIN_NECK_RATIO = 0.5;
 const MAX_NECK_RATIO = 0.9;
@@ -704,8 +710,12 @@ export class AvatarRig {
     rightPivot: THREE.Vector3;
     leftArmBox: THREE.Box3;
     rightArmBox: THREE.Box3;
+    leftArmSegment: ArmSegment;
+    rightArmSegment: ArmSegment;
+    primaryTorso: IndexedPart | null;
     torsoCenterX: number;
     torsoHalfW: number;
+    torsoHalfD: number;
     torsoCenterZ: number;
     shoulderY: number;
     torsoMinY: number;
@@ -737,6 +747,9 @@ export class AvatarRig {
     const torsoHalfW = primaryTorso
       ? Math.max(primaryTorso.width * 0.5, this.totalHeight * 0.09)
       : this.totalHeight * 0.16;
+    const torsoHalfD = primaryTorso
+      ? Math.max(primaryTorso.depth * 0.5, this.totalHeight * 0.06)
+      : this.totalHeight * 0.09;
     const torsoCenterZ = primaryTorso ? primaryTorso.centerZ : headPivotZ;
     const torsoMinY = primaryTorso ? primaryTorso.minY : neckY * 0.48;
     const torsoMaxY = primaryTorso ? primaryTorso.maxY : neckY;
@@ -860,6 +873,86 @@ export class AvatarRig {
       return null;
     }
 
+    const computeArmSegment = (
+      parts: IndexedPart[],
+      armBox: THREE.Box3
+    ): ArmSegment => {
+      const armH = Math.max(armBox.max.y - armBox.min.y, 0.1);
+      const topY = armBox.min.y + armH * 0.75;
+      const botY = armBox.min.y + armH * 0.25;
+      const cxBox = (armBox.min.x + armBox.max.x) * 0.5;
+      const czBox = (armBox.min.z + armBox.max.z) * 0.5;
+
+      let sX = 0, sY = 0, sZ = 0, sN = 0;
+      let eX = 0, eY = 0, eZ = 0, eN = 0;
+      const samples: Array<[number, number, number]> = [];
+
+      for (const p of parts) {
+        const posAttr = p.mesh.geometry.getAttribute('position');
+        if (!posAttr) continue;
+        const step = Math.max(1, Math.floor(posAttr.count / 120));
+        for (let i = 0; i < posAttr.count; i += step) {
+          const x = posAttr.getX(i);
+          const y = posAttr.getY(i);
+          const z = posAttr.getZ(i);
+          samples.push([x, y, z]);
+          if (y >= topY) {
+            sX += x; sY += y; sZ += z; sN++;
+          } else if (y <= botY) {
+            eX += x; eY += y; eZ += z; eN++;
+          }
+        }
+      }
+
+      const start =
+        sN > 0
+          ? new THREE.Vector3(sX / sN, sY / sN, sZ / sN)
+          : new THREE.Vector3(cxBox, armBox.max.y - armH * 0.12, czBox);
+      const end =
+        eN > 0
+          ? new THREE.Vector3(eX / eN, eY / eN, eZ / eN)
+          : new THREE.Vector3(cxBox, armBox.min.y + armH * 0.12, czBox);
+
+      const abx = end.x - start.x;
+      const aby = end.y - start.y;
+      const abz = end.z - start.z;
+      const abLenSq = Math.max(abx * abx + aby * aby + abz * abz, 1e-6);
+
+      let radius = Math.max(armBox.max.x - armBox.min.x, armBox.max.z - armBox.min.z) * 0.35;
+      if (samples.length > 0) {
+        const dists: number[] = [];
+        for (const [x, y, z] of samples) {
+          const t = THREE.MathUtils.clamp(
+            ((x - start.x) * abx + (y - start.y) * aby + (z - start.z) * abz) / abLenSq,
+            0,
+            1
+          );
+          dists.push(
+            Math.hypot(
+              x - (start.x + abx * t),
+              y - (start.y + aby * t),
+              z - (start.z + abz * t)
+            )
+          );
+        }
+        dists.sort((a, b) => a - b);
+        radius = dists[Math.min(dists.length - 1, Math.floor(dists.length * 0.9))];
+      }
+
+      return {
+        start,
+        end,
+        radius: THREE.MathUtils.clamp(
+          radius,
+          this.totalHeight * 0.045,
+          this.totalHeight * 0.14
+        ),
+      };
+    };
+
+    const leftArmSegment = computeArmSegment(left.parts, left.armBox);
+    const rightArmSegment = computeArmSegment(right.parts, right.armBox);
+
     return {
       left: left.parts,
       right: right.parts,
@@ -867,8 +960,12 @@ export class AvatarRig {
       rightPivot: right.pivot,
       leftArmBox: left.armBox,
       rightArmBox: right.armBox,
+      leftArmSegment,
+      rightArmSegment,
+      primaryTorso,
       torsoCenterX,
       torsoHalfW,
+      torsoHalfD,
       torsoCenterZ,
       shoulderY,
       torsoMinY,
@@ -923,14 +1020,8 @@ export class AvatarRig {
       : 0;
     const leftArmBox = autoArms ? autoArms.leftArmBox : null;
     const rightArmBox = autoArms ? autoArms.rightArmBox : null;
-    const leftArmW = leftArmBox
-      ? Math.max(leftArmBox.max.x - leftArmBox.min.x, this.totalHeight * 0.08)
-      : 0;
-    const rightArmW = rightArmBox
-      ? Math.max(rightArmBox.max.x - rightArmBox.min.x, this.totalHeight * 0.08)
-      : 0;
-    const leftPadXZ = Math.max(leftArmW * 0.45, this.totalHeight * 0.055);
-    const rightPadXZ = Math.max(rightArmW * 0.45, this.totalHeight * 0.055);
+    const leftArmMidX = leftArmBox ? (leftArmBox.min.x + leftArmBox.max.x) * 0.5 : 0;
+    const rightArmMidX = rightArmBox ? (rightArmBox.min.x + rightArmBox.max.x) * 0.5 : 0;
     const leftMinY = leftArmBox ? leftArmBox.min.y - this.totalHeight * 0.03 : 0;
     const leftMaxY =
       autoArms && leftArmBox
@@ -948,18 +1039,57 @@ export class AvatarRig {
           )
         : 0;
     const torsoMinY = autoArms ? autoArms.torsoMinY : 0;
+    const torsoHalfW = autoArms ? autoArms.torsoHalfW : 0;
+    const torsoHalfD = autoArms ? autoArms.torsoHalfD : 0;
+    const torsoCenterX = autoArms ? autoArms.torsoCenterX : 0;
+    const torsoCenterZ = autoArms ? autoArms.torsoCenterZ : 0;
+    const armpitY = autoArms
+      ? autoArms.shoulderY -
+        Math.max(autoArms.shoulderY - torsoMinY, this.totalHeight * 0.18) * 0.32
+      : 0;
     const leftInnerX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 0.78 : 0;
     const leftOuterX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 1.18 : 0;
     const rightInnerX = autoArms ? autoArms.torsoCenterX - autoArms.torsoHalfW * 0.78 : 0;
     const rightOuterX = autoArms ? autoArms.torsoCenterX - autoArms.torsoHalfW * 1.18 : 0;
+
+    const projectToSegment = (
+      vx: number,
+      vy: number,
+      vz: number,
+      seg: ArmSegment
+    ): { cx: number; dist3D: number; distXZ: number } => {
+      const abx = seg.end.x - seg.start.x;
+      const aby = seg.end.y - seg.start.y;
+      const abz = seg.end.z - seg.start.z;
+      const abLenSq = Math.max(abx * abx + aby * aby + abz * abz, 1e-6);
+      const t = THREE.MathUtils.clamp(
+        ((vx - seg.start.x) * abx +
+          (vy - seg.start.y) * aby +
+          (vz - seg.start.z) * abz) /
+          abLenSq,
+        0,
+        1
+      );
+      const cx = seg.start.x + abx * t;
+      const cy = seg.start.y + aby * t;
+      const cz = seg.start.z + abz * t;
+      return {
+        cx,
+        dist3D: Math.hypot(vx - cx, vy - cy, vz - cz),
+        distXZ: Math.hypot(vx - cx, vz - cz),
+      };
+    };
 
     for (const entry of bodyEntries) {
       if (armSet.has(entry)) continue;
 
       const isSleeveCandidate =
         autoArms !== null &&
+        entry !== autoArms.primaryTorso &&
         entry.minX < autoArms.torsoCenterX - autoArms.torsoHalfW * 0.9 &&
         entry.maxX > autoArms.torsoCenterX + autoArms.torsoHalfW * 0.9 &&
+        entry.maxX > leftArmMidX &&
+        entry.minX < rightArmMidX &&
         entry.maxY >= shoulderTopY - this.totalHeight * 0.08 &&
         entry.minY <= autoArms.shoulderY + this.totalHeight * 0.08 &&
         Math.abs(entry.centerZ - autoArms.torsoCenterZ) <= this.totalHeight * 0.28 &&
@@ -1039,74 +1169,100 @@ export class AvatarRig {
           const headBlendOut = hasHead && headWeights ? 1 - headWeights[i] : 1;
           if (headBlendOut <= 0.001) continue;
 
+          const belowArmpit = smoothstep(
+            armpitY + this.totalHeight * 0.03,
+            armpitY - this.totalHeight * 0.04,
+            vy
+          );
           const hipBlend = smoothstep(
             torsoMinY + this.totalHeight * 0.04,
             torsoMinY - this.totalHeight * 0.04,
             vy
           );
+          const edgeBlend = Math.max(belowArmpit, hipBlend);
+          const dTorsoXZ = Math.hypot(
+            Math.max(0, Math.abs(vx - torsoCenterX) - torsoHalfW),
+            Math.max(0, Math.abs(vz - torsoCenterZ) - torsoHalfD)
+          );
 
           if (vx > leftInnerX && vy >= leftMinY && vy <= leftMaxY) {
-            const effInnerX = THREE.MathUtils.lerp(
-              leftInnerX,
-              Math.max(leftInnerX, leftArmBox.min.x - this.totalHeight * 0.01),
-              hipBlend
+            const seg = autoArms.leftArmSegment;
+            const proj = projectToSegment(vx, vy, vz, seg);
+            const tubeInner = seg.radius + this.totalHeight * 0.02;
+            const tubeOuter = seg.radius + this.totalHeight * 0.07;
+            const wTube = 1 - smoothstep(tubeInner, tubeOuter, proj.dist3D);
+            if (wTube <= 0.001) continue;
+
+            const dArmSurfXZ = Math.max(0, proj.distXZ - seg.radius);
+            const armDom = smoothstep(
+              0,
+              this.totalHeight * 0.04,
+              dTorsoXZ - (dArmSurfXZ + this.totalHeight * 0.035)
             );
-            const effOuterX = THREE.MathUtils.lerp(
-              leftOuterX,
-              Math.max(
+            const wDominance = THREE.MathUtils.lerp(1, armDom, belowArmpit);
+
+            const armInnerEdge = Math.max(
+              leftInnerX,
+              torsoCenterX + torsoHalfW + this.totalHeight * 0.035,
+              proj.cx - seg.radius - this.totalHeight * 0.005
+            );
+            const effInnerX = THREE.MathUtils.lerp(leftInnerX, armInnerEdge, edgeBlend);
+            const effOuterX = Math.max(
+              effInnerX + this.totalHeight * 0.035,
+              THREE.MathUtils.lerp(
                 leftOuterX,
-                leftArmBox.min.x + Math.max(leftArmW * 0.3, this.totalHeight * 0.03)
-              ),
-              hipBlend
+                armInnerEdge + Math.max(seg.radius * 0.45, this.totalHeight * 0.045),
+                edgeBlend
+              )
             );
             const wxIn = smoothstep(effInnerX, effOuterX, vx);
-            const wxOut =
-              1 -
-              smoothstep(
-                leftArmBox.max.x + leftPadXZ * 0.7,
-                leftArmBox.max.x + leftPadXZ * 1.5,
-                vx
-              );
-            const zDist = Math.max(0, leftArmBox.min.z - vz, vz - leftArmBox.max.z);
-            const wz = 1 - smoothstep(leftPadXZ * 0.65, leftPadXZ * 1.4, zDist);
             const wyBot = smoothstep(
               leftMinY,
               leftArmBox.min.y + this.totalHeight * 0.02,
               vy
             );
-            const w = wxIn * wxOut * wz * wyBot * headBlendOut;
+            const w = wxIn * wTube * wDominance * wyBot * headBlendOut;
             if (w > 0.001) {
               lw[i] = w;
               sleeveActiveCount++;
             }
           } else if (vx < rightInnerX && vy >= rightMinY && vy <= rightMaxY) {
-            const effInnerX = THREE.MathUtils.lerp(
-              rightInnerX,
-              Math.min(rightInnerX, rightArmBox.max.x + this.totalHeight * 0.01),
-              hipBlend
+            const seg = autoArms.rightArmSegment;
+            const proj = projectToSegment(vx, vy, vz, seg);
+            const tubeInner = seg.radius + this.totalHeight * 0.02;
+            const tubeOuter = seg.radius + this.totalHeight * 0.07;
+            const wTube = 1 - smoothstep(tubeInner, tubeOuter, proj.dist3D);
+            if (wTube <= 0.001) continue;
+
+            const dArmSurfXZ = Math.max(0, proj.distXZ - seg.radius);
+            const armDom = smoothstep(
+              0,
+              this.totalHeight * 0.04,
+              dTorsoXZ - (dArmSurfXZ + this.totalHeight * 0.035)
             );
-            const effOuterX = THREE.MathUtils.lerp(
-              rightOuterX,
-              Math.min(
+            const wDominance = THREE.MathUtils.lerp(1, armDom, belowArmpit);
+
+            const armInnerEdge = Math.min(
+              rightInnerX,
+              torsoCenterX - torsoHalfW - this.totalHeight * 0.035,
+              proj.cx + seg.radius + this.totalHeight * 0.005
+            );
+            const effInnerX = THREE.MathUtils.lerp(rightInnerX, armInnerEdge, edgeBlend);
+            const effOuterX = Math.min(
+              effInnerX - this.totalHeight * 0.035,
+              THREE.MathUtils.lerp(
                 rightOuterX,
-                rightArmBox.max.x - Math.max(rightArmW * 0.3, this.totalHeight * 0.03)
-              ),
-              hipBlend
+                armInnerEdge - Math.max(seg.radius * 0.45, this.totalHeight * 0.045),
+                edgeBlend
+              )
             );
             const wxIn = 1 - smoothstep(effOuterX, effInnerX, vx);
-            const wxOut = smoothstep(
-              rightArmBox.min.x - rightPadXZ * 1.5,
-              rightArmBox.min.x - rightPadXZ * 0.7,
-              vx
-            );
-            const zDist = Math.max(0, rightArmBox.min.z - vz, vz - rightArmBox.max.z);
-            const wz = 1 - smoothstep(rightPadXZ * 0.65, rightPadXZ * 1.4, zDist);
             const wyBot = smoothstep(
               rightMinY,
               rightArmBox.min.y + this.totalHeight * 0.02,
               vy
             );
-            const w = wxIn * wxOut * wz * wyBot * headBlendOut;
+            const w = wxIn * wTube * wDominance * wyBot * headBlendOut;
             if (w > 0.001) {
               rw[i] = w;
               sleeveActiveCount++;
