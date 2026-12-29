@@ -6,7 +6,7 @@ Live demo: [roblox-vtuber-studio.vercel.app](https://roblox-vtuber-studio.vercel
 
 ## Overview
 
-Roblox VTuber Studio is a free, open-source, browser-based VTuber studio for Roblox avatars. Enter a Roblox username to load the 3D avatar (R6 and R15) with no desktop installation, no exported files, and no manual rigging required.
+Roblox VTuber Studio is a free, public-source, browser-based VTuber studio for Roblox avatars. Enter a Roblox username to load the 3D avatar (R6 and R15) with no desktop installation, no exported files, and no manual rigging required.
 
 All face tracking, audio analysis, procedural rigging, rendering, and video recording run client-side in the browser.
 
