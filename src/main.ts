@@ -759,6 +759,7 @@ function runControlMode(): void {
               Preview
             </button>
           </div>
+          <p id="webcam-error" class="inline-error" role="alert" hidden></p>
         </section>
 
         <section class="section-block">
@@ -819,6 +820,7 @@ function runControlMode(): void {
               <button class="seg-btn seg-btn-mini" type="button" data-noise-mode="off">Off</button>
             </div>
           </div>
+          <p id="mic-error" class="inline-error" role="alert" hidden></p>
         </section>
 
         <section class="section-block">
@@ -1000,6 +1002,7 @@ function runControlMode(): void {
   const calibrateBtn = document.querySelector<HTMLButtonElement>('#calibrate-btn')!;
   const mirrorBtn = document.querySelector<HTMLButtonElement>('#mirror-btn')!;
   const previewBtn = document.querySelector<HTMLButtonElement>('#preview-btn')!;
+  const webcamErrorEl = document.querySelector<HTMLParagraphElement>('#webcam-error')!;
   const swayModeButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-sway-mode]')
   );
@@ -1009,6 +1012,7 @@ function runControlMode(): void {
   const armSwayValue = document.querySelector<HTMLSpanElement>('#arm-sway-value')!;
   const micBtn = document.querySelector<HTMLButtonElement>('#mic-btn')!;
   const micDeviceSelect = document.querySelector<HTMLSelectElement>('#mic-device-select')!;
+  const micErrorEl = document.querySelector<HTMLParagraphElement>('#mic-error')!;
   const noiseModeButtons = Array.from(
     document.querySelectorAll<HTMLButtonElement>('[data-noise-mode]')
   );
@@ -2296,11 +2300,58 @@ function runControlMode(): void {
     void loadAvatarByUsername(usernameInput.value);
   });
 
+  function formatMediaDeviceError(kind: 'webcam' | 'mic', err: unknown): string {
+    const name =
+      err instanceof Error || (typeof err === 'object' && err !== null && 'name' in err)
+        ? String((err as { name?: unknown }).name ?? '')
+        : '';
+
+    if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+      return kind === 'webcam'
+        ? "Camera access denied. Allow permission in your browser's address bar and try again."
+        : "Microphone access denied. Allow permission in your browser's address bar and try again.";
+    }
+    if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+      return kind === 'webcam'
+        ? 'No webcam detected on this device.'
+        : 'No microphone detected on this device.';
+    }
+    if (name === 'NotReadableError') {
+      return kind === 'webcam'
+        ? 'Webcam is currently in use by another app.'
+        : 'Microphone is currently in use by another app.';
+    }
+    return kind === 'webcam'
+      ? 'Could not start webcam. Please check your browser settings.'
+      : 'Could not start microphone. Please check your browser settings.';
+  }
+
+  function setWebcamError(message: string | null): void {
+    if (!message) {
+      webcamErrorEl.textContent = '';
+      webcamErrorEl.hidden = true;
+      return;
+    }
+    webcamErrorEl.textContent = message;
+    webcamErrorEl.hidden = false;
+  }
+
+  function setMicError(message: string | null): void {
+    if (!message) {
+      micErrorEl.textContent = '';
+      micErrorEl.hidden = true;
+      return;
+    }
+    micErrorEl.textContent = message;
+    micErrorEl.hidden = false;
+  }
+
   webcamBtn.addEventListener('click', async () => {
     if (isStartingWebcam) return;
 
     if (faceTracker.isActive()) {
       faceTracker.stop();
+      setWebcamError(null);
       webcamBtn.textContent = 'Start Webcam';
       webcamBtn.classList.remove('btn-active');
       calibrateBtn.disabled = true;
@@ -2309,6 +2360,7 @@ function runControlMode(): void {
       return;
     }
 
+    setWebcamError(null);
     isStartingWebcam = true;
     webcamBtn.disabled = true;
     webcamBtn.textContent = 'Starting...';
@@ -2316,6 +2368,7 @@ function runControlMode(): void {
       await faceTracker.start(webcamVideo, webcamOverlay, (msg) => {
         setStatus(msg, 'loading');
       });
+      setWebcamError(null);
       webcamBtn.textContent = 'Stop Webcam';
       webcamBtn.classList.add('btn-active');
       calibrateBtn.disabled = false;
@@ -2323,11 +2376,13 @@ function runControlMode(): void {
       updateTrackingStatusBadge(0, faceTracker.getState().delegate);
       setStatus('Webcam tracking active. Look straight and click Calibrate if needed.', 'ok');
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to start webcam.';
+      const message = formatMediaDeviceError('webcam', err);
+      setWebcamError(message);
       setStatus(message, 'error');
       webcamBtn.textContent = 'Start Webcam';
       webcamBtn.classList.remove('btn-active');
       calibrateBtn.disabled = true;
+      updateTrackingStatusBadge(0, null);
     } finally {
       isStartingWebcam = false;
       webcamBtn.disabled = false;
@@ -2429,10 +2484,11 @@ function runControlMode(): void {
           micDeviceSelect.disabled = true;
           try {
             await micTracker.start('');
+            setMicError(null);
             setStatus('Previous microphone disconnected; switched to Default Microphone.', 'ok');
           } catch (err) {
-            const message =
-              err instanceof Error ? err.message : 'Failed to switch to Default Microphone.';
+            const message = formatMediaDeviceError('mic', err);
+            setMicError(message);
             setStatus(message, 'error');
             micBtn.textContent = 'Start Mic';
             micBtn.classList.remove('btn-active');
@@ -2462,18 +2518,21 @@ function runControlMode(): void {
 
     if (micTracker.isActive()) {
       micTracker.stop();
+      setMicError(null);
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
       updateAudioStatusBadge();
       return;
     }
 
+    setMicError(null);
     isSwitchingMic = true;
     micBtn.disabled = true;
     micDeviceSelect.disabled = true;
     micBtn.textContent = 'Starting...';
     try {
       const result = await micTracker.start(selectedMicDeviceId);
+      setMicError(null);
       if (result.fellBackToDefault) {
         selectedMicDeviceId = '';
         appSettings.micDeviceId = '';
@@ -2485,7 +2544,8 @@ function runControlMode(): void {
       updateAudioStatusBadge();
       await refreshMicDevices(false);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to start microphone.';
+      const message = formatMediaDeviceError('mic', err);
+      setMicError(message);
       setStatus(message, 'error');
       micBtn.textContent = 'Start Mic';
       micBtn.classList.remove('btn-active');
@@ -2506,11 +2566,13 @@ function runControlMode(): void {
 
     if (!micTracker.isActive() || isSwitchingMic) return;
 
+    setMicError(null);
     isSwitchingMic = true;
     micBtn.disabled = true;
     micDeviceSelect.disabled = true;
     try {
       const result = await micTracker.start(nextId);
+      setMicError(null);
       if (result.fellBackToDefault) {
         selectedMicDeviceId = '';
         appSettings.micDeviceId = '';
@@ -2519,7 +2581,8 @@ function runControlMode(): void {
       }
       await refreshMicDevices(false);
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Failed to switch microphone.';
+      const message = formatMediaDeviceError('mic', err);
+      setMicError(message);
       setStatus(message, 'error');
       micTracker.stop();
       micBtn.textContent = 'Start Mic';
@@ -2550,17 +2613,24 @@ function runControlMode(): void {
         return;
       }
 
+      setMicError(null);
       isSwitchingMic = true;
       micBtn.disabled = true;
       micDeviceSelect.disabled = true;
       try {
         await micTracker.start(selectedMicDeviceId);
+        setMicError(null);
         await refreshMicDevices(false);
         setStatus(`Noise Suppression ${next ? 'enabled' : 'disabled'}.`, 'ok');
       } catch (err) {
-        const message =
-          err instanceof Error ? err.message : 'Failed to update microphone settings.';
+        const message = formatMediaDeviceError('mic', err);
+        setMicError(message);
         setStatus(message, 'error');
+        if (!micTracker.isActive()) {
+          micBtn.textContent = 'Start Mic';
+          micBtn.classList.remove('btn-active');
+          updateAudioStatusBadge();
+        }
       } finally {
         isSwitchingMic = false;
         micBtn.disabled = false;

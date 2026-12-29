@@ -652,6 +652,15 @@ body.overlay-mode .viewport-bg-img {
   color: var(--error);
 }
 
+.inline-error {
+  margin: 0;
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  color: var(--error);
+  overflow-wrap: break-word;
+}
+
 .avatar-card {
   padding: 11px 12px;
   border-radius: 10px;

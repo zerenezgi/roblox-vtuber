@@ -88,3 +88,9 @@ ROBLOX_API_KEY=your_roblox_open_cloud_api_key
 ---
 
 Created by **elysion** · [YouTube](https://www.youtube.com/@thelysion) · [Instagram](https://www.instagram.com/zeren.md/) · [LinkedIn](https://www.linkedin.com/in/zeren-ezgi-erdogan)
+
+## Copyright
+
+Copyright © 2026 Zeren Ezgi Erdoğan. All rights reserved.
+
+The source code in this repository is publicly viewable for portfolio and personal reference purposes only. Commercial use, resale, redistribution, or repackaging of this project or its source code is not permitted without explicit written permission.
