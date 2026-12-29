@@ -103,10 +103,12 @@ interface SurfaceSnapEntry {
   mesh: THREE.Mesh;
   origPositions: Float32Array;
   origSurfaceZ: Float32Array;
+  restClearance: Float32Array;
 }
 
 interface SurfaceSnapGroup {
   grid: HeadFrontSurfaceGrid | null;
+  triIndices?: Uint32Array;
   entries: SurfaceSnapEntry[];
   pivotY: number;
   lastAppliedScale: number;
@@ -800,33 +802,26 @@ export class ProceduralFaceRig {
     );
   }
 
-  private buildHeadFrontSurfaceGridForGeometry(
+  private rasterizeHeadFrontGrid(
+    sg: HeadFrontSurfaceGrid,
     geometry: THREE.BufferGeometry,
     headCenter: THREE.Vector3,
-    regionBox: THREE.Box3
-  ): HeadFrontSurfaceGrid | null {
-    if (regionBox.isEmpty()) return null;
+    triIndices?: Uint32Array
+  ): void {
     const posAttr = geometry.getAttribute('position');
-    if (!posAttr || posAttr.count < 3) return null;
+    if (!posAttr || posAttr.count < 3) return;
 
-    const regionSize = regionBox.getSize(new THREE.Vector3());
-    const padX = Math.max(regionSize.x * 0.2, 0.035);
-    const padY = Math.max(regionSize.y * 0.45, 0.05);
-    const minX = regionBox.min.x - padX;
-    const maxX = regionBox.max.x + padX;
-    const minY = regionBox.min.y - padY;
-    const maxY = regionBox.max.y + padY;
-    const cols = 32;
-    const rows = 32;
-    const grid = new Float32Array(cols * rows);
+    const { minX, maxX, minY, maxY, cols, rows, grid } = sg;
     grid.fill(NaN);
 
     const spanX = Math.max(maxX - minX, 1e-6);
     const spanY = Math.max(maxY - minY, 1e-6);
     const index = geometry.index;
-    const triCount = Math.floor((index ? index.count : posAttr.count) / 3);
+    const totalTris = Math.floor((index ? index.count : posAttr.count) / 3);
+    const count = triIndices ? triIndices.length : totalTris;
 
-    for (let t = 0; t < triCount; t++) {
+    for (let k = 0; k < count; k++) {
+      const t = triIndices ? triIndices[k] : k;
       const i0 = index ? index.getX(t * 3) : t * 3;
       const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
       const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
@@ -849,7 +844,6 @@ export class ProceduralFaceRig {
       const tMaxY = Math.max(y0, y1, y2);
       if (tMaxX < minX || tMinX > maxX || tMaxY < minY || tMinY > maxY) continue;
 
-      // Filter out side/back-facing triangles using normalized cross product Z
       const e1x = x1 - x0;
       const e1y = y1 - y0;
       const e1z = z1 - z0;
@@ -888,8 +882,100 @@ export class ProceduralFaceRig {
         }
       }
     }
+  }
 
-    return { minX, maxX, minY, maxY, cols, rows, grid };
+  private collectOverlappingFrontTris(
+    geometry: THREE.BufferGeometry,
+    headCenter: THREE.Vector3,
+    minX: number,
+    maxX: number,
+    minY: number,
+    maxY: number
+  ): Uint32Array {
+    const posAttr = geometry.getAttribute('position');
+    if (!posAttr || posAttr.count < 3) return new Uint32Array(0);
+    const index = geometry.index;
+    const triCount = Math.floor((index ? index.count : posAttr.count) / 3);
+    const matched: number[] = [];
+
+    for (let t = 0; t < triCount; t++) {
+      const i0 = index ? index.getX(t * 3) : t * 3;
+      const i1 = index ? index.getX(t * 3 + 1) : t * 3 + 1;
+      const i2 = index ? index.getX(t * 3 + 2) : t * 3 + 2;
+
+      const z0 = posAttr.getZ(i0);
+      const z1 = posAttr.getZ(i1);
+      const z2 = posAttr.getZ(i2);
+      if (Math.max(z0, z1, z2) <= headCenter.z) continue;
+
+      const x0 = posAttr.getX(i0);
+      const y0 = posAttr.getY(i0);
+      const x1 = posAttr.getX(i1);
+      const y1 = posAttr.getY(i1);
+      const x2 = posAttr.getX(i2);
+      const y2 = posAttr.getY(i2);
+      if (
+        Math.max(x0, x1, x2) < minX ||
+        Math.min(x0, x1, x2) > maxX ||
+        Math.max(y0, y1, y2) < minY ||
+        Math.min(y0, y1, y2) > maxY
+      ) {
+        continue;
+      }
+      matched.push(t);
+    }
+
+    return Uint32Array.from(matched);
+  }
+
+  private buildHeadFrontSurfaceGridForGeometry(
+    geometry: THREE.BufferGeometry,
+    headCenter: THREE.Vector3,
+    regionBox: THREE.Box3
+  ): HeadFrontSurfaceGrid | null {
+    if (regionBox.isEmpty()) return null;
+    const posAttr = geometry.getAttribute('position');
+    if (!posAttr || posAttr.count < 3) return null;
+
+    const regionSize = regionBox.getSize(new THREE.Vector3());
+    const padX = Math.max(regionSize.x * 0.2, 0.035);
+    const padY = Math.max(regionSize.y * 0.45, 0.05);
+    const minX = regionBox.min.x - padX;
+    const maxX = regionBox.max.x + padX;
+    const minY = regionBox.min.y - padY;
+    const maxY = regionBox.max.y + padY;
+    const cols = 48;
+    const rows = 48;
+    const sg: HeadFrontSurfaceGrid = {
+      minX,
+      maxX,
+      minY,
+      maxY,
+      cols,
+      rows,
+      grid: new Float32Array(cols * rows),
+    };
+
+    const triIndices = this.collectOverlappingFrontTris(
+      geometry,
+      headCenter,
+      minX,
+      maxX,
+      minY,
+      maxY
+    );
+    this.rasterizeHeadFrontGrid(sg, geometry, headCenter, triIndices);
+    return sg;
+  }
+
+  private refreshSurfaceSnapGrid(group: SurfaceSnapGroup | null): void {
+    if (!group?.grid) return;
+    this.rasterizeHeadFrontGrid(
+      group.grid,
+      this.headMesh.geometry,
+      this.headCenter,
+      group.triIndices
+    );
   }
 
   private isIslandExposedOnFront(
@@ -1008,6 +1094,53 @@ export class ProceduralFaceRig {
     return wSum > 0 ? sum / wSum : NaN;
   }
 
+  private sampleHeadFrontMaxZ(
+    sg: HeadFrontSurfaceGrid | null,
+    x: number,
+    y: number
+  ): number {
+    if (!sg) return NaN;
+    const spanX = Math.max(sg.maxX - sg.minX, 1e-6);
+    const spanY = Math.max(sg.maxY - sg.minY, 1e-6);
+    const fx = ((x - sg.minX) / spanX) * (sg.cols - 1);
+    const fy = ((y - sg.minY) / spanY) * (sg.rows - 1);
+    if (fx < 0 || fx > sg.cols - 1 || fy < 0 || fy > sg.rows - 1) return NaN;
+
+    const c0 = Math.floor(fx);
+    const c1 = Math.min(sg.cols - 1, c0 + 1);
+    const r0 = Math.floor(fy);
+    const r1 = Math.min(sg.rows - 1, r0 + 1);
+
+    let best = -Infinity;
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * sg.cols;
+      for (let c = c0; c <= c1; c++) {
+        const z = sg.grid[rowOff + c];
+        if (Number.isFinite(z) && z > best) {
+          best = z;
+        }
+      }
+    }
+
+    if (best > -Infinity) return best;
+
+    const rc0 = Math.max(0, c0 - 1);
+    const rc1 = Math.min(sg.cols - 1, c1 + 1);
+    const rr0 = Math.max(0, r0 - 1);
+    const rr1 = Math.min(sg.rows - 1, r1 + 1);
+    for (let r = rr0; r <= rr1; r++) {
+      const rowOff = r * sg.cols;
+      for (let c = rc0; c <= rc1; c++) {
+        const z = sg.grid[rowOff + c];
+        if (Number.isFinite(z) && z > best) {
+          best = z;
+        }
+      }
+    }
+
+    return best > -Infinity ? best : NaN;
+  }
+
   private restoreSurfaceSnapGroup(group: SurfaceSnapGroup | null): void {
     if (!group) return;
     for (const entry of group.entries) {
@@ -1054,20 +1187,26 @@ export class ProceduralFaceRig {
         const oz = orig[base + 2];
         const ny = group.pivotY + (oy - group.pivotY) * scaleY;
         const sNew = this.sampleHeadFrontZ(group.grid, ox, ny);
+        const sNewMax = this.sampleHeadFrontMaxZ(group.grid, ox, ny);
         const sOrig = origSurf[i];
         let nx = ox;
         let nz = oz;
 
         const originallyExposed = !Number.isFinite(sOrig) || oz >= sOrig - 0.012;
         if (originallyExposed) {
-          if (Number.isFinite(sNew)) {
-            if (Number.isFinite(sOrig)) {
-              nz = Math.max(oz + (sNew - sOrig), sNew + minClearance);
-            } else {
-              nz = Math.max(oz, sNew + minClearance);
-            }
+          const maxCurvatureDz = Math.min(0.025, Math.abs(ny - oy) * 0.35);
+          if (Number.isFinite(sOrig) && Number.isFinite(sNew)) {
+            nz =
+              oz +
+              THREE.MathUtils.clamp(sNew - sOrig, -maxCurvatureDz, maxCurvatureDz);
+          }
+
+          const sSurface = Number.isFinite(sNewMax) ? sNewMax : sNew;
+          const safeClearance = Math.max(minClearance, entry.restClearance[i]);
+          if (Number.isFinite(sSurface)) {
+            nz = Math.max(nz, sSurface + safeClearance);
           } else if (outwardNudge) {
-            nz = oz + minClearance * blinkAmount;
+            nz = Math.max(nz, oz + minClearance * blinkAmount);
           }
 
           if (extraOut > 0) {
@@ -1239,6 +1378,16 @@ export class ProceduralFaceRig {
       ): SurfaceSnapGroup | null => {
         if (res.box.isEmpty()) return null;
         const grid = this.buildHeadFrontSurfaceGrid(res.box);
+        const triIndices = grid
+          ? this.collectOverlappingFrontTris(
+              this.headMesh.geometry,
+              this.headCenter,
+              grid.minX,
+              grid.maxX,
+              grid.minY,
+              grid.maxY
+            )
+          : undefined;
         const entries: SurfaceSnapEntry[] = [];
         for (const id of ids) {
           const mesh = this.islandMeshes.get(id);
@@ -1247,13 +1396,23 @@ export class ProceduralFaceRig {
           mesh.material = featureMat;
           const vertCount = Math.floor(orig.length / 3);
           const origSurfaceZ = new Float32Array(vertCount);
+          const restClearance = new Float32Array(vertCount);
           for (let i = 0; i < vertCount; i++) {
-            origSurfaceZ[i] = this.sampleHeadFrontZ(grid, orig[i * 3], orig[i * 3 + 1]);
+            const ox = orig[i * 3];
+            const oy = orig[i * 3 + 1];
+            const oz = orig[i * 3 + 2];
+            const sOrig = this.sampleHeadFrontZ(grid, ox, oy);
+            const sOrigMax = this.sampleHeadFrontMaxZ(grid, ox, oy);
+            origSurfaceZ[i] = sOrig;
+            const refOrig = Number.isFinite(sOrigMax) ? sOrigMax : sOrig;
+            const rawClr = Number.isFinite(refOrig) ? oz - refOrig : 0;
+            restClearance[i] = Math.max(0, Math.min(rawClr, 0.014));
           }
-          entries.push({ mesh, origPositions: orig, origSurfaceZ });
+          entries.push({ mesh, origPositions: orig, origSurfaceZ, restClearance });
         }
         return {
           grid,
+          triIndices,
           entries,
           pivotY: res.pivotY,
           lastAppliedScale: Number.NaN,
@@ -3065,10 +3224,19 @@ export class ProceduralFaceRig {
       if (!mesh || !orig) continue;
       const vertCount = Math.floor(orig.length / 3);
       const origSurfaceZ = new Float32Array(vertCount);
+      const restClearance = new Float32Array(vertCount);
       for (let i = 0; i < vertCount; i++) {
-        origSurfaceZ[i] = this.sampleHeadFrontZ(grid, orig[i * 3], orig[i * 3 + 1]);
+        const ox = orig[i * 3];
+        const oy = orig[i * 3 + 1];
+        const oz = orig[i * 3 + 2];
+        const sOrig = this.sampleHeadFrontZ(grid, ox, oy);
+        const sOrigMax = this.sampleHeadFrontMaxZ(grid, ox, oy);
+        origSurfaceZ[i] = sOrig;
+        const refOrig = Number.isFinite(sOrigMax) ? sOrigMax : sOrig;
+        const rawClr = Number.isFinite(refOrig) ? oz - refOrig : 0;
+        restClearance[i] = Math.max(0, Math.min(rawClr, 0.014));
       }
-      entries.push({ mesh, origPositions: orig, origSurfaceZ });
+      entries.push({ mesh, origPositions: orig, origSurfaceZ, restClearance });
     }
 
     if (entries.length === 0) return;
@@ -4311,13 +4479,13 @@ export class ProceduralFaceRig {
     return true;
   }
 
-  private applyBaseMouthVertexScale(mouthScale: number): void {
+  private applyBaseMouthVertexScale(mouthScale: number): boolean {
     const d = this.baseMouthVertexDeformer;
-    if (!d || Math.abs(mouthScale - d.lastAppliedScale) < 0.0005) return;
+    if (!d || Math.abs(mouthScale - d.lastAppliedScale) < 0.0005) return false;
     d.lastAppliedScale = mouthScale;
 
     const posAttr = this.headMesh.geometry.getAttribute('position');
-    if (!posAttr) return;
+    if (!posAttr) return false;
     const arr = posAttr.array as Float32Array;
     const orig = d.origPositions;
     const indices = d.indices;
@@ -4348,6 +4516,7 @@ export class ProceduralFaceRig {
 
     posAttr.needsUpdate = true;
     d.isDirty = true;
+    return true;
   }
 
   private setBaseMouthActive(active: boolean): void {
@@ -4522,6 +4691,7 @@ export class ProceduralFaceRig {
       }
       this.baseMouthVertexDeformer.lastAppliedScale = Number.NaN;
       this.baseMouthVertexDeformer.isDirty = false;
+      this.refreshSurfaceSnapGrid(this.mouthSnap);
     }
     if (
       !this.baseMouthReady ||
@@ -4630,29 +4800,37 @@ export class ProceduralFaceRig {
       this.mouthPivot.position.z = this.mouthBaseZ;
       this.applySurfaceSnapScale(this.leftEyeSnap, leftScale, EYE_MIN_CLEARANCE, true);
       this.applySurfaceSnapScale(this.rightEyeSnap, rightScale, EYE_MIN_CLEARANCE, true);
-      if (this.mouthSnap) {
-        this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
-      }
-      if (this.usesBaseHeadMouth()) {
-        if (this.baseMouthVertexDeformer) {
-          this.applyBaseMouthVertexScale(mouthScale);
-        } else {
+
+      if (this.usesBaseHeadMouth() && this.baseMouthVertexDeformer) {
+        const headDeformed = this.applyBaseMouthVertexScale(mouthScale);
+        if (headDeformed && this.mouthSnap) {
+          this.refreshSurfaceSnapGrid(this.mouthSnap);
+          this.mouthSnap.lastAppliedScale = Number.NaN;
+        }
+        if (this.mouthSnap) {
+          this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+        }
+      } else {
+        if (this.mouthSnap) {
+          this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+        }
+        if (this.usesBaseHeadMouth()) {
           if (this.enabled && !this.pausedForPinning) {
             this.setBaseMouthActive(true);
           }
           this.renderBaseHeadMouthCanvas(mouthScale, drawDebug);
+        } else if (!this.mouthSnap && this.usesOverlayShellMouth()) {
+          if (this.enabled && !this.pausedForPinning) {
+            this.setInnerHeadMaskActive(true);
+          }
+          this.applySurfaceSnapScale(
+            this.overlayMouthAccentSnap,
+            mouthScale,
+            MOUTH_MIN_CLEARANCE,
+            false
+          );
+          this.renderOverlayMouthCanvas(mouthScale, drawDebug);
         }
-      } else if (!this.mouthSnap && this.usesOverlayShellMouth()) {
-        if (this.enabled && !this.pausedForPinning) {
-          this.setInnerHeadMaskActive(true);
-        }
-        this.applySurfaceSnapScale(
-          this.overlayMouthAccentSnap,
-          mouthScale,
-          MOUTH_MIN_CLEARANCE,
-          false
-        );
-        this.renderOverlayMouthCanvas(mouthScale, drawDebug);
       }
     } else {
       this.renderCanvas(leftScale, rightScale, mouthScale, drawDebug);
