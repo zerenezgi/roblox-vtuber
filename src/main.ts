@@ -1519,7 +1519,9 @@ function runControlMode(): void {
     faceModeLabel.textContent =
       rigMode === '3d-islands'
         ? activeFaceRig.usesBaseHeadMouth()
-          ? 'Hybrid (3D + 2D Mouth)'
+          ? activeFaceRig.usesBaseHeadMeshMouth()
+            ? 'Hybrid (3D + Mesh Mouth)'
+            : 'Hybrid (3D + 2D Mouth)'
           : activeFaceRig.usesOverlayShellMouth()
             ? 'Hybrid (3D + 2D Lips)'
             : '3D Island Scale'
@@ -1743,10 +1745,46 @@ function runControlMode(): void {
       screenBox: { minX: number; maxX: number; minY: number; maxY: number },
       viewportRect: DOMRect
     ): FacePinPoint | null => {
-      const headHits = boxHits.filter((h) => h.object === headMesh && h.uv !== null);
-      if (headHits.length === 0) return null;
+      if (boxHits.length === 0) return null;
 
       headMesh.updateMatrixWorld(true);
+      let allMinX = Infinity;
+      let allMaxX = -Infinity;
+      let allMinY = Infinity;
+      let allMaxY = -Infinity;
+      let allMinZ = Infinity;
+      let allMaxZ = -Infinity;
+
+      // Compute full 3D bounds across all hits in headMesh local space so foreground
+      // 3D mouth details (e.g. sparkles) do not clip bounds3D behind them.
+      for (const h of boxHits) {
+        const lp = headMesh.worldToLocal(h.point.clone());
+        if (lp.x < allMinX) allMinX = lp.x;
+        if (lp.x > allMaxX) allMaxX = lp.x;
+        if (lp.y < allMinY) allMinY = lp.y;
+        if (lp.y > allMaxY) allMaxY = lp.y;
+        if (lp.z < allMinZ) allMinZ = lp.z;
+        if (lp.z > allMaxZ) allMaxZ = lp.z;
+      }
+
+      const bounds3D = {
+        min: { x: allMinX, y: allMinY, z: allMinZ },
+        max: { x: allMaxX, y: allMaxY, z: allMaxZ },
+      };
+
+      const headHits = boxHits.filter((h) => h.object === headMesh && h.uv !== null);
+      if (headHits.length === 0) {
+        return {
+          point: {
+            x: (allMinX + allMaxX) * 0.5,
+            y: (allMinY + allMaxY) * 0.5,
+            z: (allMinZ + allMaxZ) * 0.5,
+          },
+          uv: { u: 0.5, v: 0.5 },
+          bounds3D,
+        };
+      }
+
       const boxCx = (screenBox.minX + screenBox.maxX) * 0.5;
       const boxCy = (screenBox.minY + screenBox.maxY) * 0.5;
       const camera = viewer.getCamera();
@@ -1792,18 +1830,22 @@ function runControlMode(): void {
         }
       }
 
-      if (bestCluster.length === 0) return null;
+      if (bestCluster.length === 0) {
+        return {
+          point: {
+            x: (allMinX + allMaxX) * 0.5,
+            y: (allMinY + allMaxY) * 0.5,
+            z: (allMinZ + allMaxZ) * 0.5,
+          },
+          uv: { u: 0.5, v: 0.5 },
+          bounds3D,
+        };
+      }
 
       let minU = Infinity;
       let maxU = -Infinity;
       let minV = Infinity;
       let maxV = -Infinity;
-      let minX = Infinity;
-      let maxX = -Infinity;
-      let minY = Infinity;
-      let maxY = -Infinity;
-      let minZ = Infinity;
-      let maxZ = -Infinity;
       let sumX = 0;
       let sumY = 0;
       let sumZ = 0;
@@ -1813,25 +1855,9 @@ function runControlMode(): void {
         if (it.u > maxU) maxU = it.u;
         if (it.v < minV) minV = it.v;
         if (it.v > maxV) maxV = it.v;
-        if (it.lp.x < minX) minX = it.lp.x;
-        if (it.lp.x > maxX) maxX = it.lp.x;
-        if (it.lp.y < minY) minY = it.lp.y;
-        if (it.lp.y > maxY) maxY = it.lp.y;
-        if (it.lp.z < minZ) minZ = it.lp.z;
-        if (it.lp.z > maxZ) maxZ = it.lp.z;
         sumX += it.lp.x;
         sumY += it.lp.y;
         sumZ += it.lp.z;
-      }
-
-      // Compute full 3D mouth bounds across all headHits inside the drawn box
-      for (const it of items) {
-        if (it.lp.x < minX) minX = it.lp.x;
-        if (it.lp.x > maxX) maxX = it.lp.x;
-        if (it.lp.y < minY) minY = it.lp.y;
-        if (it.lp.y > maxY) maxY = it.lp.y;
-        if (it.lp.z < minZ) minZ = it.lp.z;
-        if (it.lp.z > maxZ) maxZ = it.lp.z;
       }
 
       const n = bestCluster.length;
@@ -1839,10 +1865,7 @@ function runControlMode(): void {
         point: { x: sumX / n, y: sumY / n, z: sumZ / n },
         uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
         uvRect: { minU, maxU, minV, maxV },
-        bounds3D: {
-          min: { x: minX, y: minY, z: minZ },
-          max: { x: maxX, y: maxY, z: maxZ },
-        },
+        bounds3D,
       };
     };
 
@@ -1926,7 +1949,8 @@ function runControlMode(): void {
             }
           }
 
-          // Hybrid 2D + 3D fallback when a drawn mouth box covers more than the 3D island(s)
+          // Hybrid 2D/mesh + 3D fallback when a drawn mouth box covers more than the 3D island(s)
+          // or contains welded multi-swatch mouth polygons on HeadBase
           if (activePinStep === 3 && result.kind === 'box' && result.screenBox) {
             const boxWidth = result.screenBox.maxX - result.screenBox.minX;
             const islandsWidth = activeFaceRig.getIslandsProjectedWidth(
@@ -1934,19 +1958,23 @@ function runControlMode(): void {
               result.viewportRect,
               viewer.getCamera()
             );
+            const baseMouthPin = buildClusteredHeadMouthPin(
+              result.boxHits,
+              result.screenBox,
+              result.viewportRect
+            );
+            const hasWeldedMouth = Boolean(
+              baseMouthPin?.bounds3D &&
+                activeFaceRig.hasWeldedHeadMouthInBounds(baseMouthPin.bounds3D)
+            );
             if (
-              pickedIds.length === 0 ||
-              (boxWidth > 0 && islandsWidth < boxWidth * 0.55)
+              baseMouthPin &&
+              (pickedIds.length === 0 ||
+                (boxWidth > 0 && islandsWidth < boxWidth * 0.55) ||
+                hasWeldedMouth)
             ) {
-              const baseMouthPin = buildClusteredHeadMouthPin(
-                result.boxHits,
-                result.screenBox,
-                result.viewportRect
-              );
-              if (baseMouthPin) {
-                finish3DBoxMouthFallback(pickedIds, baseMouthPin);
-                return;
-              }
+              finish3DBoxMouthFallback(pickedIds, baseMouthPin);
+              return;
             }
           }
 

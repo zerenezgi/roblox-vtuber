@@ -928,6 +928,33 @@ export class ProceduralFaceRig {
       }
     }
 
+    if (frontGrid) {
+      const skinPad = Math.max(headBaseSizeY * 0.025, 0.02);
+      const aboveSurfZ = this.sampleHeadFrontZ(
+        frontGrid,
+        isl.center.x,
+        isl.box.max.y + skinPad
+      );
+      const belowSurfZ = this.sampleHeadFrontZ(
+        frontGrid,
+        isl.center.x,
+        isl.box.min.y - skinPad
+      );
+      if (Number.isFinite(aboveSurfZ) && Number.isFinite(belowSurfZ)) {
+        if (isl.box.max.z < Math.min(aboveSurfZ, belowSurfZ) - 0.012) {
+          return false;
+        }
+        if (
+          isl.size.x > headBaseSizeX * 0.45 &&
+          isl.size.y > headBaseSizeY * 0.25 &&
+          isl.center.y < headBaseCenterY &&
+          isl.box.max.z < (aboveSurfZ + belowSurfZ) * 0.5 - 0.02
+        ) {
+          return false;
+        }
+      }
+    }
+
     // Reject oversized lower internal cavities only when not clearly proud of the front skin
     if (
       isl.size.x > headBaseSizeX * 0.52 &&
@@ -1372,6 +1399,19 @@ export class ProceduralFaceRig {
 
   public usesBaseHeadMouth(): boolean {
     return this.mode === '3d-islands' && this.baseMouthPin !== null;
+  }
+
+  public usesBaseHeadMeshMouth(): boolean {
+    return this.mode === '3d-islands' && this.baseMouthVertexDeformer !== null;
+  }
+
+  public hasWeldedHeadMouthInBounds(bounds3D: {
+    min: Vec3Tuple;
+    max: Vec3Tuple;
+  }): boolean {
+    if (this.mode !== '3d-islands') return false;
+    const stats = this.analyzeHeadMouthSpatialGroups(bounds3D);
+    return stats !== null && stats.seamSpatialCount >= 4;
   }
 
   public getIslandsProjectedWidth(
@@ -4075,34 +4115,54 @@ export class ProceduralFaceRig {
     this.initBaseMouthCanvasTexture();
   }
 
-  private tryInitBaseMouthVertexDeformer(bounds3D: {
+  private analyzeHeadMouthSpatialGroups(bounds3D: {
     min: Vec3Tuple;
     max: Vec3Tuple;
-  }): boolean {
+  }): {
+    groups: Map<
+      string,
+      {
+        x: number;
+        y: number;
+        z: number;
+        indices: number[];
+        hasUvSeam: boolean;
+        firstU: number;
+        firstV: number;
+        hasUv: boolean;
+      }
+    >;
+    seamSpatialCount: number;
+    frontSpatialCount: number;
+  } | null {
     const posAttr = this.headMesh.geometry.getAttribute('position');
-    const normAttr = this.headMesh.geometry.getAttribute('normal');
     const uvAttr = this.headMesh.geometry.getAttribute('uv');
-    if (!posAttr || !normAttr || posAttr.count < 3) return false;
+    if (!posAttr || posAttr.count < 3) return null;
 
+    const posArray = this.baseMouthVertexDeformer
+      ? this.baseMouthVertexDeformer.origPositions
+      : (posAttr.array as ArrayLike<number>);
     const vertCount = posAttr.count;
-    interface SpatialGroup {
-      x: number;
-      y: number;
-      z: number;
-      normZSum: number;
-      indices: number[];
-      hasUvSeam: boolean;
-      firstU: number;
-      firstV: number;
-      hasUv: boolean;
-    }
 
-    const groups = new Map<string, SpatialGroup>();
+    const groups = new Map<
+      string,
+      {
+        x: number;
+        y: number;
+        z: number;
+        indices: number[];
+        hasUvSeam: boolean;
+        firstU: number;
+        firstV: number;
+        hasUv: boolean;
+      }
+    >();
+
     for (let i = 0; i < vertCount; i++) {
-      const x = posAttr.getX(i);
-      const y = posAttr.getY(i);
-      const z = posAttr.getZ(i);
-      const nz = normAttr.getZ(i);
+      const base = i * 3;
+      const x = posArray[base];
+      const y = posArray[base + 1];
+      const z = posArray[base + 2];
       const key = `${Math.round(x * 1e4)},${Math.round(y * 1e4)},${Math.round(z * 1e4)}`;
       const u = uvAttr ? uvAttr.getX(i) : 0;
       const v = uvAttr ? uvAttr.getY(i) : 0;
@@ -4113,7 +4173,6 @@ export class ProceduralFaceRig {
           x,
           y,
           z,
-          normZSum: nz,
           indices: [i],
           hasUvSeam: false,
           firstU: u,
@@ -4122,7 +4181,6 @@ export class ProceduralFaceRig {
         };
         groups.set(key, g);
       } else {
-        g.normZSum += nz;
         g.indices.push(i);
         if (
           g.hasUv &&
@@ -4139,12 +4197,12 @@ export class ProceduralFaceRig {
     const maxCheckX = bounds3D.max.x + padCheck;
     const minCheckY = bounds3D.min.y - padCheck;
     const maxCheckY = bounds3D.max.y + padCheck;
+    const minFrontZ = this.headCenter.z + this.headSize.z * 0.15;
 
     let seamSpatialCount = 0;
     let frontSpatialCount = 0;
     for (const g of groups.values()) {
-      const avgNormZ = g.normZSum / g.indices.length;
-      if (avgNormZ <= 0.2 || g.z <= this.headCenter.z) continue;
+      if (g.z <= minFrontZ) continue;
       if (
         g.x < minCheckX ||
         g.x > maxCheckX ||
@@ -4158,6 +4216,20 @@ export class ProceduralFaceRig {
         seamSpatialCount++;
       }
     }
+
+    return { groups, seamSpatialCount, frontSpatialCount };
+  }
+
+  private tryInitBaseMouthVertexDeformer(bounds3D: {
+    min: Vec3Tuple;
+    max: Vec3Tuple;
+  }): boolean {
+    const posAttr = this.headMesh.geometry.getAttribute('position');
+    if (!posAttr || posAttr.count < 3) return false;
+
+    const stats = this.analyzeHeadMouthSpatialGroups(bounds3D);
+    if (!stats) return false;
+    const { groups, seamSpatialCount, frontSpatialCount } = stats;
 
     const shouldActivate =
       seamSpatialCount >= 4 ||
@@ -4192,18 +4264,19 @@ export class ProceduralFaceRig {
     const indicesList: number[] = [];
     const weightsList: number[] = [];
     const origSurfList: number[] = [];
+    const zStart = this.headCenter.z + this.headSize.z * 0.15;
+    const zEnd = this.headCenter.z + this.headSize.z * 0.35;
 
     for (const g of groups.values()) {
-      const avgNormZ = g.normZSum / g.indices.length;
-      if (avgNormZ <= 0.15 || g.z <= this.headCenter.z) continue;
+      if (g.z <= zStart) continue;
       const nx = Math.abs(g.x - cx) / halfW;
       const ny = Math.abs(g.y - cy) / halfH;
       if (nx >= 1.25 || ny >= 1.35) continue;
 
       const wx = 1 - smoothstep(0.85, 1.25, nx);
       const wy = 1 - smoothstep(0.85, 1.35, ny);
-      const wf = smoothstep(0.15, 0.45, avgNormZ);
-      const w = wx * wy * wf;
+      const wz = smoothstep(zStart, zEnd, g.z);
+      const w = wx * wy * wz;
       if (w <= 0.002) continue;
 
       const sOrig = this.sampleHeadFrontZ(grid, g.x, g.y);
@@ -4262,8 +4335,11 @@ export class ProceduralFaceRig {
       const ny = d.pivotY + (oy - d.pivotY) * effScale;
       const sOrig = origSurf[k];
       const sNew = this.sampleHeadFrontZ(d.grid, ox, ny);
-      const nz =
-        Number.isFinite(sOrig) && Number.isFinite(sNew) ? oz + (sNew - sOrig) : oz;
+      let nz = oz;
+      if (Number.isFinite(sOrig) && Number.isFinite(sNew)) {
+        const maxSlopeDz = Math.min(0.025, Math.abs(ny - oy) * 0.35);
+        nz = oz + THREE.MathUtils.clamp(sNew - sOrig, -maxSlopeDz, maxSlopeDz);
+      }
 
       arr[base] = ox;
       arr[base + 1] = ny;

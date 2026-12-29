@@ -708,6 +708,7 @@ export class AvatarRig {
     torsoHalfW: number;
     torsoCenterZ: number;
     shoulderY: number;
+    torsoMinY: number;
     waistY: number;
   } | null {
     // Need at least torso + 2 separate arm meshes
@@ -870,6 +871,7 @@ export class AvatarRig {
       torsoHalfW,
       torsoCenterZ,
       shoulderY,
+      torsoMinY,
       waistY,
     };
   }
@@ -917,11 +919,36 @@ export class AvatarRig {
     const yStart = neckY - headH * 0.08;
     const yEnd = neckY + headH * 0.28;
 
-    const minArmY = autoArms
-      ? Math.min(autoArms.leftArmBox.min.y, autoArms.rightArmBox.min.y)
+    const shoulderTopY = autoArms
+      ? Math.max(autoArms.leftPivot.y, autoArms.rightPivot.y)
       : 0;
-    const maxSleeveY = autoArms ? autoArms.shoulderY + this.totalHeight * 0.12 : 0;
-    const minSleeveY = autoArms ? minArmY - this.totalHeight * 0.14 : 0;
+    const leftArmBox = autoArms ? autoArms.leftArmBox : null;
+    const rightArmBox = autoArms ? autoArms.rightArmBox : null;
+    const leftArmW = leftArmBox
+      ? Math.max(leftArmBox.max.x - leftArmBox.min.x, this.totalHeight * 0.08)
+      : 0;
+    const rightArmW = rightArmBox
+      ? Math.max(rightArmBox.max.x - rightArmBox.min.x, this.totalHeight * 0.08)
+      : 0;
+    const leftPadXZ = Math.max(leftArmW * 0.45, this.totalHeight * 0.055);
+    const rightPadXZ = Math.max(rightArmW * 0.45, this.totalHeight * 0.055);
+    const leftMinY = leftArmBox ? leftArmBox.min.y - this.totalHeight * 0.03 : 0;
+    const leftMaxY =
+      autoArms && leftArmBox
+        ? Math.min(
+            autoArms.shoulderY + this.totalHeight * 0.12,
+            leftArmBox.max.y + this.totalHeight * 0.08
+          )
+        : 0;
+    const rightMinY = rightArmBox ? rightArmBox.min.y - this.totalHeight * 0.03 : 0;
+    const rightMaxY =
+      autoArms && rightArmBox
+        ? Math.min(
+            autoArms.shoulderY + this.totalHeight * 0.12,
+            rightArmBox.max.y + this.totalHeight * 0.08
+          )
+        : 0;
+    const torsoMinY = autoArms ? autoArms.torsoMinY : 0;
     const leftInnerX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 0.78 : 0;
     const leftOuterX = autoArms ? autoArms.torsoCenterX + autoArms.torsoHalfW * 1.18 : 0;
     const rightInnerX = autoArms ? autoArms.torsoCenterX - autoArms.torsoHalfW * 0.78 : 0;
@@ -934,7 +961,7 @@ export class AvatarRig {
         autoArms !== null &&
         entry.minX < autoArms.torsoCenterX - autoArms.torsoHalfW * 0.9 &&
         entry.maxX > autoArms.torsoCenterX + autoArms.torsoHalfW * 0.9 &&
-        entry.maxY >= autoArms.waistY &&
+        entry.maxY >= shoulderTopY - this.totalHeight * 0.08 &&
         entry.minY <= autoArms.shoulderY + this.totalHeight * 0.08 &&
         Math.abs(entry.centerZ - autoArms.torsoCenterZ) <= this.totalHeight * 0.28 &&
         entry.width <= this.totalHeight * 0.95;
@@ -997,7 +1024,7 @@ export class AvatarRig {
       let leftWeights: Float32Array | null = null;
       let rightWeights: Float32Array | null = null;
       let hasSleeves = false;
-      if (isSleeveCandidate && autoArms !== null) {
+      if (isSleeveCandidate && autoArms !== null && leftArmBox && rightArmBox) {
         const lw = new Float32Array(vertCount);
         const rw = new Float32Array(vertCount);
         let sleeveActiveCount = 0;
@@ -1006,19 +1033,79 @@ export class AvatarRig {
           const base = i * 3;
           const vx = origPositions[base];
           const vy = origPositions[base + 1];
-          if (vy > maxSleeveY || vy < minSleeveY) continue;
+          const vz = origPositions[base + 2];
 
           const headBlendOut = hasHead && headWeights ? 1 - headWeights[i] : 1;
           if (headBlendOut <= 0.001) continue;
 
-          if (vx > leftInnerX) {
-            const w = smoothstep(leftInnerX, leftOuterX, vx) * headBlendOut;
+          const hipBlend = smoothstep(
+            torsoMinY + this.totalHeight * 0.04,
+            torsoMinY - this.totalHeight * 0.04,
+            vy
+          );
+
+          if (vx > leftInnerX && vy >= leftMinY && vy <= leftMaxY) {
+            const effInnerX = THREE.MathUtils.lerp(
+              leftInnerX,
+              Math.max(leftInnerX, leftArmBox.min.x - this.totalHeight * 0.01),
+              hipBlend
+            );
+            const effOuterX = THREE.MathUtils.lerp(
+              leftOuterX,
+              Math.max(
+                leftOuterX,
+                leftArmBox.min.x + Math.max(leftArmW * 0.3, this.totalHeight * 0.03)
+              ),
+              hipBlend
+            );
+            const wxIn = smoothstep(effInnerX, effOuterX, vx);
+            const wxOut =
+              1 -
+              smoothstep(
+                leftArmBox.max.x + leftPadXZ * 0.7,
+                leftArmBox.max.x + leftPadXZ * 1.5,
+                vx
+              );
+            const zDist = Math.max(0, leftArmBox.min.z - vz, vz - leftArmBox.max.z);
+            const wz = 1 - smoothstep(leftPadXZ * 0.65, leftPadXZ * 1.4, zDist);
+            const wyBot = smoothstep(
+              leftMinY,
+              leftArmBox.min.y + this.totalHeight * 0.02,
+              vy
+            );
+            const w = wxIn * wxOut * wz * wyBot * headBlendOut;
             if (w > 0.001) {
               lw[i] = w;
               sleeveActiveCount++;
             }
-          } else if (vx < rightInnerX) {
-            const w = smoothstep(rightInnerX, rightOuterX, vx) * headBlendOut;
+          } else if (vx < rightInnerX && vy >= rightMinY && vy <= rightMaxY) {
+            const effInnerX = THREE.MathUtils.lerp(
+              rightInnerX,
+              Math.min(rightInnerX, rightArmBox.max.x + this.totalHeight * 0.01),
+              hipBlend
+            );
+            const effOuterX = THREE.MathUtils.lerp(
+              rightOuterX,
+              Math.min(
+                rightOuterX,
+                rightArmBox.max.x - Math.max(rightArmW * 0.3, this.totalHeight * 0.03)
+              ),
+              hipBlend
+            );
+            const wxIn = 1 - smoothstep(effOuterX, effInnerX, vx);
+            const wxOut = smoothstep(
+              rightArmBox.min.x - rightPadXZ * 1.5,
+              rightArmBox.min.x - rightPadXZ * 0.7,
+              vx
+            );
+            const zDist = Math.max(0, rightArmBox.min.z - vz, vz - rightArmBox.max.z);
+            const wz = 1 - smoothstep(rightPadXZ * 0.65, rightPadXZ * 1.4, zDist);
+            const wyBot = smoothstep(
+              rightMinY,
+              rightArmBox.min.y + this.totalHeight * 0.02,
+              vy
+            );
+            const w = wxIn * wxOut * wz * wyBot * headBlendOut;
             if (w > 0.001) {
               rw[i] = w;
               sleeveActiveCount++;
