@@ -1159,18 +1159,34 @@ export class ProceduralFaceRig {
     group: SurfaceSnapGroup | null,
     scaleY: number,
     minClearance: number,
-    outwardNudge: boolean
+    outwardNudge: boolean,
+    useAggressiveLiveSurfaceSnap = false
   ): void {
     if (!group) return;
     if (Math.abs(scaleY - group.lastAppliedScale) < 0.0005) return;
+
+    if (Math.abs(scaleY - 1.0) < 1e-4) {
+      for (const entry of group.entries) {
+        const posAttr = entry.mesh.geometry.getAttribute('position');
+        if (!posAttr) continue;
+        (posAttr.array as Float32Array).set(entry.origPositions);
+        posAttr.needsUpdate = true;
+      }
+      group.lastAppliedScale = 1.0;
+      if (group.debugWire) {
+        group.debugWire.scale.set(1, 1, 1);
+      }
+      return;
+    }
+
     group.lastAppliedScale = scaleY;
 
     const headCx = this.headCenter.x;
     const headCy = this.headCenter.y;
     const headCz = this.headCenter.z;
     const blinkAmount = THREE.MathUtils.clamp(1 - scaleY, 0, 1);
-    // Gentle outward radial offset as eyelid compresses over curved head surface
-    const extraOut = outwardNudge ? 0.002 + blinkAmount * 0.004 : 0;
+    // Gentle outward radial offset ramping smoothly from 0 at neutral to +0.005 at full blink
+    const extraOut = outwardNudge ? blinkAmount * 0.005 : 0;
 
     for (const entry of group.entries) {
       const posAttr = entry.mesh.geometry.getAttribute('position');
@@ -1187,7 +1203,6 @@ export class ProceduralFaceRig {
         const oz = orig[base + 2];
         const ny = group.pivotY + (oy - group.pivotY) * scaleY;
         const sNew = this.sampleHeadFrontZ(group.grid, ox, ny);
-        const sNewMax = this.sampleHeadFrontMaxZ(group.grid, ox, ny);
         const sOrig = origSurf[i];
         let nx = ox;
         let nz = oz;
@@ -1201,11 +1216,18 @@ export class ProceduralFaceRig {
               THREE.MathUtils.clamp(sNew - sOrig, -maxCurvatureDz, maxCurvatureDz);
           }
 
-          const sSurface = Number.isFinite(sNewMax) ? sNewMax : sNew;
-          const safeClearance = Math.max(minClearance, entry.restClearance[i]);
-          if (Number.isFinite(sSurface)) {
-            nz = Math.max(nz, sSurface + safeClearance);
-          } else if (outwardNudge) {
+          if (useAggressiveLiveSurfaceSnap) {
+            const sNewMax = this.sampleHeadFrontMaxZ(group.grid, ox, ny);
+            const sSurface = Number.isFinite(sNewMax) ? sNewMax : sNew;
+            const safeClearance = Math.max(minClearance, entry.restClearance[i]);
+            if (Number.isFinite(sSurface)) {
+              nz = Math.max(nz, sSurface + safeClearance);
+            }
+          } else if (!outwardNudge && group.entries.length === 1) {
+            if (Number.isFinite(sNew)) {
+              nz = Math.max(nz, sNew + minClearance);
+            }
+          } else if (outwardNudge && !Number.isFinite(sNew)) {
             nz = Math.max(nz, oz + minClearance * blinkAmount);
           }
 
@@ -4808,11 +4830,23 @@ export class ProceduralFaceRig {
           this.mouthSnap.lastAppliedScale = Number.NaN;
         }
         if (this.mouthSnap) {
-          this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+          this.applySurfaceSnapScale(
+            this.mouthSnap,
+            mouthScale,
+            MOUTH_MIN_CLEARANCE,
+            false,
+            true
+          );
         }
       } else {
         if (this.mouthSnap) {
-          this.applySurfaceSnapScale(this.mouthSnap, mouthScale, MOUTH_MIN_CLEARANCE, false);
+          this.applySurfaceSnapScale(
+            this.mouthSnap,
+            mouthScale,
+            MOUTH_MIN_CLEARANCE,
+            false,
+            true
+          );
         }
         if (this.usesBaseHeadMouth()) {
           if (this.enabled && !this.pausedForPinning) {
