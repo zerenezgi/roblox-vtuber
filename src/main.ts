@@ -905,9 +905,8 @@ function runControlMode(): void {
               <button class="seg-btn" type="button" data-bg-mode="green">Green</button>
             </div>
             <div class="bg-row-bottom">
-              <div class="segmented segmented-3" role="group" aria-label="Additional backgrounds">
+              <div class="segmented segmented-2" role="group" aria-label="Additional backgrounds">
                 <button class="seg-btn" type="button" data-bg-mode="magenta">Magenta</button>
-                <button class="seg-btn" type="button" data-bg-mode="transparent">Transparent</button>
                 <button id="bg-image-btn" class="seg-btn" type="button" data-bg-mode="image">Image</button>
               </div>
               <button id="bg-image-clear" class="bg-clear-btn" type="button" title="Remove background image" aria-label="Remove background image" hidden>×</button>
@@ -1431,7 +1430,7 @@ function runControlMode(): void {
 
   function setBackgroundMode(mode: BackgroundMode, persist = true): void {
     const effectiveMode: BackgroundMode =
-      mode === 'image' && !bgImageUrl ? 'paper' : mode;
+      mode === 'transparent' || (mode === 'image' && !bgImageUrl) ? 'paper' : mode;
     currentBgMode = effectiveMode;
     viewer.setBackground(effectiveMode);
     for (const btn of bgButtons) {
