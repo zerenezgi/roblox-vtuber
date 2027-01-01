@@ -227,6 +227,8 @@ function compositeOverBaseColor(
   }
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
   tex.flipY = true;
   tex.needsUpdate = true;
   return tex;
@@ -239,6 +241,8 @@ function configureAvatarMaterial(
   if (mat instanceof THREE.MeshPhongMaterial) {
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
+      mat.map.wrapS = THREE.RepeatWrapping;
+      mat.map.wrapT = THREE.RepeatWrapping;
       mat.map.needsUpdate = true;
       // Roblox bakes full colors into map_Kd; reset Kd tint (e.g. 1,1,0.8 or 0.64,0.64,0.65)
       mat.color.setHex(0xffffff);
@@ -257,6 +261,8 @@ function configureAvatarMaterial(
   } else if (mat instanceof THREE.MeshStandardMaterial) {
     if (mat.map) {
       mat.map.colorSpace = THREE.SRGBColorSpace;
+      mat.map.wrapS = THREE.RepeatWrapping;
+      mat.map.wrapT = THREE.RepeatWrapping;
       mat.map.needsUpdate = true;
       mat.color.setHex(0xffffff);
     }
@@ -573,6 +579,8 @@ export async function loadAvatarFromPayload(
         if (!tex) {
           tex = new THREE.Texture(img);
           tex.colorSpace = THREE.SRGBColorSpace;
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
           tex.flipY = true;
           tex.needsUpdate = true;
           plainTextures.set(texRef, tex);
@@ -586,6 +594,8 @@ export async function loadAvatarFromPayload(
         if (!tex) {
           tex = new THREE.Texture(img);
           tex.colorSpace = THREE.SRGBColorSpace;
+          tex.wrapS = THREE.RepeatWrapping;
+          tex.wrapT = THREE.RepeatWrapping;
           tex.flipY = true;
           tex.needsUpdate = true;
           plainTextures.set(texRef, tex);

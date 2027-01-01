@@ -2430,8 +2430,8 @@ export class ProceduralFaceRig {
     const tex = new THREE.CanvasTexture(workCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.flipY = this.flipY;
-    tex.wrapS = this.origMap.wrapS;
-    tex.wrapT = this.origMap.wrapT;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.anisotropy = 4;
     tex.needsUpdate = true;
 
@@ -2641,8 +2641,8 @@ export class ProceduralFaceRig {
     const tex = new THREE.CanvasTexture(workCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.flipY = this.overlayFlipY;
-    tex.wrapS = this.overlayOrigMap.wrapS;
-    tex.wrapT = this.overlayOrigMap.wrapT;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.anisotropy = 4;
     tex.needsUpdate = true;
 
@@ -3405,8 +3405,8 @@ export class ProceduralFaceRig {
     const maskTex = new THREE.CanvasTexture(canvas);
     maskTex.colorSpace = THREE.SRGBColorSpace;
     maskTex.flipY = flipY;
-    maskTex.wrapS = sourceMap.wrapS;
-    maskTex.wrapT = sourceMap.wrapT;
+    maskTex.wrapS = THREE.ClampToEdgeWrapping;
+    maskTex.wrapT = THREE.ClampToEdgeWrapping;
     maskTex.anisotropy = 4;
     maskTex.needsUpdate = true;
 
@@ -4710,8 +4710,8 @@ export class ProceduralFaceRig {
     const tex = new THREE.CanvasTexture(workCanvas);
     tex.colorSpace = THREE.SRGBColorSpace;
     tex.flipY = flipY;
-    tex.wrapS = sourceMap.wrapS;
-    tex.wrapT = sourceMap.wrapT;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
     tex.anisotropy = 4;
     tex.needsUpdate = true;
 
