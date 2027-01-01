@@ -1100,7 +1100,7 @@ export class AvatarRig {
         entry.minX < headCenter.x + headW * 0.35 &&
         entry.maxX > headCenter.x - headW * 0.35 &&
         entry.minZ < headCenter.z + headD * 0.35 &&
-        entry.maxZ > headCenter.z - headD * 0.35;
+        entry.maxZ > headCenter.z + headD * 0.15;
 
       if (!isSleeveCandidate && !isHeadCandidate) continue;
 
@@ -1116,6 +1116,11 @@ export class AvatarRig {
         const hw = new Float32Array(vertCount);
         let coreCoverCount = 0;
         let headActiveCount = 0;
+        let frontCoreCount = 0;
+        let backCoreCount = 0;
+        let leftSideCount = 0;
+        let rightSideCount = 0;
+        let crownAboveCount = 0;
 
         for (let i = 0; i < vertCount; i++) {
           const base = i * 3;
@@ -1129,6 +1134,26 @@ export class AvatarRig {
             vz > headCenter.z - headD * 0.45
           ) {
             coreCoverCount++;
+          }
+
+          if (
+            vy > neckY + headH * 0.25 &&
+            Math.abs(vx - headCenter.x) <= headW * 0.9
+          ) {
+            if (vz > headCenter.z + headD * 0.15) frontCoreCount++;
+            if (vz < headCenter.z - headD * 0.15) backCoreCount++;
+            if (vx > headCenter.x + headW * 0.2 && vz > headCenter.z - headD * 0.3) {
+              leftSideCount++;
+            }
+            if (vx < headCenter.x - headW * 0.2 && vz > headCenter.z - headD * 0.3) {
+              rightSideCount++;
+            }
+            if (
+              vy > headCenter.y + headH * 0.3 &&
+              Math.abs(vz - headCenter.z) < headD * 0.9
+            ) {
+              crownAboveCount++;
+            }
           }
 
           const wy = smoothstep(yStart, yEnd, vy);
@@ -1146,7 +1171,16 @@ export class AvatarRig {
           }
         }
 
-        if (coreCoverCount >= 20 && headActiveCount >= 30) {
+        // Require the mesh to genuinely wrap front + both sides + back/crown around the head core
+        // so back-only shields, crossed swords, capes, backpacks, and wings stay fixed to the body.
+        if (
+          coreCoverCount >= 20 &&
+          headActiveCount >= 30 &&
+          frontCoreCount >= 20 &&
+          leftSideCount >= 12 &&
+          rightSideCount >= 12 &&
+          (backCoreCount >= 12 || crownAboveCount >= 12)
+        ) {
           headWeights = hw;
           hasHead = true;
         }

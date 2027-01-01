@@ -342,6 +342,7 @@ export class ProceduralFaceRig {
 
   private previewCanvas: HTMLCanvasElement | null = null;
   private previewCtx: CanvasRenderingContext2D | null = null;
+  private pinnedPreviewCropRect: PixelRect | null = null;
   private workCanvasNeedsFullRestore = false;
 
   private readonly markerGroup = new THREE.Group();
@@ -2003,6 +2004,7 @@ export class ProceduralFaceRig {
     this.leftEyeBox = null;
     this.rightEyeBox = null;
     this.mouthBox = null;
+    this.pinnedPreviewCropRect = null;
     this.workCanvasNeedsFullRestore = true;
 
     if (this.textureReady && this.workCtx && this.origCanvas) {
@@ -2217,9 +2219,11 @@ export class ProceduralFaceRig {
       if (this.mode === '3d-islands') {
         this.resetIslandPivotsNeutral();
       } else {
+        this.pinnedPreviewCropRect = this.computePreviewCropRect();
         this.renderCanvas(1, 1, 1, false);
       }
     } else {
+      this.pinnedPreviewCropRect = null;
       this.lastRenderSig = '';
       this.overlayLastRenderSig = '';
       this.baseMouthLastRenderSig = '';
@@ -2279,6 +2283,7 @@ export class ProceduralFaceRig {
       source: 'saved',
     };
     this.pendingAutoDetect = false;
+    this.pinnedPreviewCropRect = null;
 
     if (this.textureReady) {
       this.buildBoxesFromAnchors();
@@ -3960,6 +3965,74 @@ export class ProceduralFaceRig {
     }
   }
 
+  private computePreviewCropRect(): PixelRect | null {
+    if (!this.frontUvRect || this.texW <= 0 || this.texH <= 0) return null;
+    const base = this.frontUvRect;
+
+    const makeSquareClampedRect = (
+      minX: number,
+      maxX: number,
+      minY: number,
+      maxY: number,
+      padRatio: number
+    ): PixelRect => {
+      const bw = Math.max(1, maxX - minX + 1);
+      const bh = Math.max(1, maxY - minY + 1);
+      const pad = Math.max(Math.round(Math.max(bw, bh) * padRatio), 16);
+      const maxSquare = Math.min(this.texW, this.texH);
+      const side = Math.min(maxSquare, Math.max(bw + pad * 2, bh + pad * 2));
+      const cx = (minX + maxX) * 0.5;
+      const cy = (minY + maxY) * 0.5;
+
+      let x0 = Math.round(cx - side * 0.5);
+      let y0 = Math.round(cy - side * 0.5);
+      x0 = THREE.MathUtils.clamp(x0, 0, Math.max(0, this.texW - side));
+      y0 = THREE.MathUtils.clamp(y0, 0, Math.max(0, this.texH - side));
+      const x1 = Math.min(this.texW - 1, x0 + side - 1);
+      const y1 = Math.min(this.texH - 1, y0 + side - 1);
+      return {
+        minX: x0,
+        maxX: x1,
+        minY: y0,
+        maxY: y1,
+        w: Math.max(1, x1 - x0 + 1),
+        h: Math.max(1, y1 - y0 + 1),
+      };
+    };
+
+    if (this.anchors && this.anchors.source !== 'default') {
+      const boxes = [this.leftEyeBox, this.rightEyeBox, this.mouthBox].filter(
+        (b): b is FeatureBox2D => b !== null
+      );
+      const minRequired = this.anchors.source === 'saved' ? 1 : 2;
+      if (boxes.length >= minRequired) {
+        let bMinX = Infinity;
+        let bMaxX = -Infinity;
+        let bMinY = Infinity;
+        let bMaxY = -Infinity;
+        for (const b of boxes) {
+          if (b.x < bMinX) bMinX = b.x;
+          if (b.x + b.w - 1 > bMaxX) bMaxX = b.x + b.w - 1;
+          if (b.y < bMinY) bMinY = b.y;
+          if (b.y + b.h - 1 > bMaxY) bMaxY = b.y + b.h - 1;
+        }
+        const zoomed = makeSquareClampedRect(bMinX, bMaxX, bMinY, bMaxY, 0.25);
+        if (
+          (zoomed.w < this.texW * 0.75 || zoomed.h < this.texH * 0.75) &&
+          (zoomed.w < base.w * 0.88 || zoomed.h < base.h * 0.88)
+        ) {
+          return zoomed;
+        }
+      }
+    }
+
+    return base;
+  }
+
+  public getPreviewCropRect(): PixelRect | null {
+    return this.pinnedPreviewCropRect ?? this.computePreviewCropRect();
+  }
+
   private getPreviewTransform(pw: number, ph: number): {
     rect: PixelRect;
     scale: number;
@@ -3968,8 +4041,8 @@ export class ProceduralFaceRig {
     dw: number;
     dh: number;
   } | null {
-    if (!this.frontUvRect) return null;
-    const rect = this.frontUvRect;
+    const rect = this.pinnedPreviewCropRect ?? this.computePreviewCropRect();
+    if (!rect) return null;
     const scale = Math.min(pw / rect.w, ph / rect.h);
     const dw = rect.w * scale;
     const dh = rect.h * scale;
@@ -4021,15 +4094,16 @@ export class ProceduralFaceRig {
     const centerPx = (minPx + maxPx) * 0.5;
     const centerPy = (minPy + maxPy) * 0.5;
 
-    const frontMidX = tf.rect.minX + tf.rect.w * 0.5;
-    const frontMidY = tf.rect.minY + tf.rect.h * 0.5;
+    const front = this.frontUvRect;
+    const frontMidX = front.minX + front.w * 0.5;
+    const frontMidY = front.minY + front.h * 0.5;
     const approxPoint: Vec3Tuple = {
       x:
         this.headCenter.x +
-        ((centerPx - frontMidX) / Math.max(tf.rect.w, 1)) * this.headSize.x,
+        ((centerPx - frontMidX) / Math.max(front.w, 1)) * this.headSize.x,
       y:
         this.headCenter.y +
-        ((frontMidY - centerPy) / Math.max(tf.rect.h, 1)) * this.headSize.y,
+        ((frontMidY - centerPy) / Math.max(front.h, 1)) * this.headSize.y,
       z: this.headBox.max.z,
     };
 
