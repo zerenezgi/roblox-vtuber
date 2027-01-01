@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { MTLLoader } from 'three/examples/jsm/loaders/MTLLoader.js';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader.js';
+import { applyAvatarOverrides } from '../config/avatarOverrides';
 import { AvatarRig } from './rig';
 import type { AvatarFetchPayload, LoadedAvatarResult, MeshGroupInfo } from './types';
 
@@ -276,6 +277,136 @@ function getMeshMaterialNames(mesh: THREE.Mesh): string[] {
   return mats.map((m) => m?.name ?? '').filter(Boolean);
 }
 
+/**
+ * Detects Roblox cartoony/outlined UGC accessories built with inverted-hull shells:
+ * closed, inside-out duplicate meshes (negative signed volume) wrapped around real
+ * outward meshes. Such accessories require FrontSide backface culling so the inverted
+ * outline shells do not render on top of and obscure the inner geometry.
+ */
+export function hasInvertedHullOutline(geometry: THREE.BufferGeometry): boolean {
+  const posAttr = geometry.getAttribute('position');
+  if (!posAttr) return false;
+
+  const index = geometry.index;
+  const totalTris = Math.floor((index ? index.count : posAttr.count) / 3);
+  if (totalTris < 48) return false;
+
+  const triVertIdx = (t: number, k: number): number =>
+    index ? index.getX(t * 3 + k) : t * 3 + k;
+
+  const vertKey = (vi: number): string =>
+    `${Math.round(posAttr.getX(vi) * 1e4)},${Math.round(posAttr.getY(vi) * 1e4)},${Math.round(posAttr.getZ(vi) * 1e4)}`;
+
+  const triKeys: Array<[string, string, string]> = new Array(totalTris);
+  const keyToTris = new Map<string, number[]>();
+
+  for (let t = 0; t < totalTris; t++) {
+    const k0 = vertKey(triVertIdx(t, 0));
+    const k1 = vertKey(triVertIdx(t, 1));
+    const k2 = vertKey(triVertIdx(t, 2));
+    triKeys[t] = [k0, k1, k2];
+
+    for (const k of triKeys[t]) {
+      let list = keyToTris.get(k);
+      if (!list) {
+        list = [];
+        keyToTris.set(k, list);
+      }
+      list.push(t);
+    }
+  }
+
+  const visited = new Uint8Array(totalTris);
+  let closedNegTris = 0;
+
+  for (let start = 0; start < totalTris; start++) {
+    if (visited[start]) continue;
+    const queue = [start];
+    visited[start] = 1;
+
+    for (let qIdx = 0; qIdx < queue.length; qIdx++) {
+      const cur = queue[qIdx];
+      const ks = triKeys[cur];
+      for (let c = 0; c < 3; c++) {
+        const neighbors = keyToTris.get(ks[c]);
+        if (!neighbors) continue;
+        for (let nIdx = 0; nIdx < neighbors.length; nIdx++) {
+          const nb = neighbors[nIdx];
+          if (!visited[nb]) {
+            visited[nb] = 1;
+            queue.push(nb);
+          }
+        }
+      }
+    }
+
+    if (queue.length < 4) continue;
+
+    const edgeCount = new Map<string, number>();
+    let cx = 0;
+    let cy = 0;
+    let cz = 0;
+    let sampleCount = 0;
+
+    for (let i = 0; i < queue.length; i++) {
+      const t = queue[i];
+      const ks = triKeys[t];
+      for (let e = 0; e < 3; e++) {
+        const vi = triVertIdx(t, e);
+        cx += posAttr.getX(vi);
+        cy += posAttr.getY(vi);
+        cz += posAttr.getZ(vi);
+        sampleCount++;
+
+        const a = ks[e];
+        const b = ks[(e + 1) % 3];
+        const ek = a < b ? `${a}|${b}` : `${b}|${a}`;
+        edgeCount.set(ek, (edgeCount.get(ek) ?? 0) + 1);
+      }
+    }
+
+    let sharedEdges = 0;
+    for (const cnt of edgeCount.values()) {
+      if (cnt >= 2) sharedEdges++;
+    }
+    const closedRatio = sharedEdges / Math.max(1, edgeCount.size);
+    if (closedRatio < 0.75) continue;
+
+    cx /= sampleCount;
+    cy /= sampleCount;
+    cz /= sampleCount;
+
+    let vol6 = 0;
+    for (let i = 0; i < queue.length; i++) {
+      const t = queue[i];
+      const i0 = triVertIdx(t, 0);
+      const i1 = triVertIdx(t, 1);
+      const i2 = triVertIdx(t, 2);
+
+      const ax = posAttr.getX(i0) - cx;
+      const ay = posAttr.getY(i0) - cy;
+      const az = posAttr.getZ(i0) - cz;
+      const bx = posAttr.getX(i1) - cx;
+      const by = posAttr.getY(i1) - cy;
+      const bz = posAttr.getZ(i1) - cz;
+      const cxp = posAttr.getX(i2) - cx;
+      const cyp = posAttr.getY(i2) - cy;
+      const czp = posAttr.getZ(i2) - cz;
+
+      vol6 +=
+        ax * (by * czp - bz * cyp) +
+        ay * (bz * cxp - bx * czp) +
+        az * (bx * cyp - by * cxp);
+    }
+
+    if (vol6 < -1e-4) {
+      closedNegTris += queue.length;
+    }
+  }
+
+  return closedNegTris >= 24 && closedNegTris / totalTris >= 0.18;
+}
+
 function isMaterialTransparent(
   matName: string,
   materialTextures: Map<string, string>,
@@ -475,12 +606,37 @@ export async function loadAvatarFromPayload(
     } else if (mat) {
       configureAvatarMaterial(mat, isShell || overlayShellMaterials.has(mat.name));
     }
+
+    if (/^handle/i.test(mesh.name) && hasInvertedHullOutline(mesh.geometry)) {
+      mesh.userData.isInvertedHullOutline = true;
+      if (Array.isArray(mesh.material)) {
+        mesh.material = mesh.material.map((m) => {
+          const cloned = m.clone();
+          cloned.side = THREE.FrontSide;
+          cloned.needsUpdate = true;
+          return cloned;
+        });
+      } else if (mesh.material) {
+        const cloned = mesh.material.clone();
+        cloned.side = THREE.FrontSide;
+        cloned.needsUpdate = true;
+        mesh.material = cloned;
+      }
+    }
+
     if (isShell) {
       mesh.renderOrder = 2;
     }
   }
 
   const rig = new AvatarRig(meshes, totalHeight, 0.72);
+  applyAvatarOverrides({
+    userId: payload.user.id,
+    username: payload.user.name,
+    meshes,
+    rig,
+    totalHeight,
+  });
   rig.root.name = `avatar_${payload.user.name}`;
   rig.root.updateMatrixWorld(true);
 
