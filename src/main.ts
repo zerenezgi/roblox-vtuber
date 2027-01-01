@@ -420,7 +420,7 @@ function runControlMode(): void {
       <div class="modal-header">
         <div>
           <h2 id="about-title" class="modal-title">Roblox VTuber Studio</h2>
-          <p class="modal-subtitle">100% Free &amp; Open Source. Made by Zeren (elysion).</p>
+          <p class="modal-subtitle">100% Free &amp; Browser-Based. Made by Zeren (elysion).</p>
         </div>
         <button id="about-close-btn" class="modal-close-btn" type="button" aria-label="Close">×</button>
       </div>
@@ -451,7 +451,7 @@ function runControlMode(): void {
           </span>
           <span class="social-meta">
             <span class="social-name">GitHub</span>
-            <span class="social-sub">Source code &amp; stars</span>
+            <span class="social-sub">View repo &amp; stars</span>
           </span>
         </a>
 
