@@ -12,6 +12,7 @@
       name="description"
       content="Free, browser-based VTuber studio for Roblox avatars with webcam face tracking, voice lip-sync, OBS overlay sync, and direct MP4 recording."
     />
+    <link rel="canonical" href="https://roblox-vtuber-studio.vercel.app/" />
 
     <!-- Open Graph -->
     <meta property="og:type" content="website" />
@@ -34,6 +35,37 @@
       content="Free, browser-based VTuber studio for Roblox avatars with webcam face tracking, voice lip-sync, OBS overlay sync, and direct MP4 recording."
     />
     <meta name="twitter:image" content="https://roblox-vtuber-studio.vercel.app/og-image.jpg?v=2" />
+
+    <!-- Structured Data -->
+    <script type="application/ld+json">
+      {
+        "@context": "https://schema.org",
+        "@type": "WebApplication",
+        "name": "Roblox VTuber Studio",
+        "url": "https://roblox-vtuber-studio.vercel.app/",
+        "description": "Free, browser-based VTuber studio for Roblox avatars with webcam face tracking, voice lip-sync, OBS overlay sync, and direct MP4 recording.",
+        "applicationCategory": "MultimediaApplication",
+        "operatingSystem": "Any",
+        "browserRequirements": "Requires a modern browser with WebGL support",
+        "image": "https://roblox-vtuber-studio.vercel.app/og-image.jpg?v=2",
+        "offers": {
+          "@type": "Offer",
+          "price": "0",
+          "priceCurrency": "USD"
+        },
+        "author": {
+          "@type": "Person",
+          "name": "Zeren (elysion)"
+        },
+        "featureList": [
+          "Load any 3D Roblox avatar by username",
+          "Real-time webcam head tracking and eye blink",
+          "Microphone voice lip-sync and audio bounce",
+          "Transparent OBS Browser Source overlay sync",
+          "Direct in-browser MP4 video recording"
+        ]
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>
