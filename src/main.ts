@@ -1,4 +1,5 @@
 import { inject } from '@vercel/analytics';
+import * as THREE from 'three';
 import './style.css';
 import { fetchRobloxAvatar3D } from './roblox/api';
 import { loadAvatarFromPayload } from './roblox/avatarLoader';
@@ -13,6 +14,8 @@ import {
   type BackgroundMode,
   type CameraPreset,
   type LightingPreset,
+  type RegionPickResult,
+  type SurfacePickHit,
 } from './scene/viewer';
 import { CanvasVideoRecorder } from './recording/videoRecorder';
 import {
@@ -150,6 +153,19 @@ function runOverlayMode(): void {
       if (Math.abs(activeRig.getNeckRatio() - state.neckRatio) > 0.001) {
         activeRig.setNeckRatio(state.neckRatio);
       }
+      const nextAnchor = activeRig.getHeadSurfaceAnchor();
+      if (nextAnchor.headMesh && nextAnchor.headMesh !== activeFaceRig?.headMesh) {
+        if (activeFaceRig) {
+          activeFaceRig.dispose();
+          activeFaceRig = null;
+        }
+        activeFaceRig = new ProceduralFaceRig(
+          nextAnchor.headMesh,
+          state.username,
+          undefined,
+          nextAnchor.overlayShellMesh
+        );
+      }
     }
 
     if (activeFaceRig) {
@@ -224,23 +240,34 @@ function runOverlayMode(): void {
       loadedUsername = result.user.name.toLowerCase();
       loadingUsername = '';
 
-      const headAnchor = result.rig.getHeadSurfaceAnchor();
-      if (headAnchor.headMesh) {
-        activeFaceRig = new ProceduralFaceRig(
-          headAnchor.headMesh,
-          result.user.name,
-          undefined,
-          headAnchor.overlayShellMesh
-        );
-      }
-
       if (synced) {
         applyStateToLoadedAvatar(synced);
+        if (!activeFaceRig) {
+          const headAnchor = activeRig.getHeadSurfaceAnchor();
+          if (headAnchor.headMesh) {
+            activeFaceRig = new ProceduralFaceRig(
+              headAnchor.headMesh,
+              result.user.name,
+              undefined,
+              headAnchor.overlayShellMesh
+            );
+            applyStateToLoadedAvatar(synced);
+          }
+        }
       } else {
         viewer.setLightingPreset(state.lightingPreset);
         viewer.setBrightness(state.brightness);
         idleSwayEnabled = state.idleSway ?? true;
         activeRig.setNeckRatio(state.neckRatio);
+        const nextAnchor = activeRig.getHeadSurfaceAnchor();
+        if (nextAnchor.headMesh) {
+          activeFaceRig = new ProceduralFaceRig(
+            nextAnchor.headMesh,
+            result.user.name,
+            undefined,
+            nextAnchor.overlayShellMesh
+          );
+        }
       }
     } catch (err) {
       if (seq === loadSeq) {
@@ -1609,6 +1636,44 @@ function runControlMode(): void {
     }
   }
 
+  function attachFaceRigForMesh(
+    headMesh: THREE.Mesh,
+    overlayShellMesh: THREE.Mesh | null,
+    username: string,
+    enabled: boolean
+  ): ProceduralFaceRig {
+    if (activeFaceRig) {
+      activeFaceRig.dispose();
+      activeFaceRig = null;
+    }
+    const faceRig = new ProceduralFaceRig(
+      headMesh,
+      username,
+      (anchors) => updateFaceSourcePill(anchors.source),
+      overlayShellMesh
+    );
+    faceRig.setEnabled(enabled);
+    faceRig.setPreviewCanvas(faceUvPreviewCanvas);
+    faceRig.setShowBoxes(showFaceBoxes);
+    const settings = faceRig.getSettings();
+    faceIntensitySlider.value = settings.intensity.toFixed(2);
+    faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
+    updateSliderFill(faceIntensitySlider);
+    mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
+    mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
+    updateSliderFill(mouthNarrowSlider);
+    blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
+    blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
+    updateSliderFill(blinkMinSlider);
+    activeFaceRig = faceRig;
+    syncFaceModeLabel();
+    syncUvPreviewVisibility();
+    const initialAnchors = faceRig.getAnchors();
+    updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
+    faceSection.hidden = false;
+    return faceRig;
+  }
+
   function startPinFace(): void {
     if (!activeRig || !activeFaceRig) return;
     if (activePinStep > 0) {
@@ -1631,12 +1696,62 @@ function runControlMode(): void {
     }
     syncUvPreviewVisibility();
 
-    const headMesh = activeFaceRig.headMesh;
+    let currentHeadMesh: THREE.Mesh = activeFaceRig.headMesh;
     const overlayShellMesh = activeFaceRig.usesOverlayShellMouth()
       ? activeFaceRig.getOverlayShellMesh()
       : null;
     activeFaceRig.clearPinMarkers();
     syncPinStepUI();
+
+    const getOrderedHeadTargets = (): THREE.Object3D[] => {
+      if (!activeRig) return [currentHeadMesh];
+      const extras = activeRig.getHeadRegionMeshes().filter((m) => m !== currentHeadMesh);
+      return [currentHeadMesh, ...extras];
+    };
+
+    const isOwnedByMesh = (hitObj: THREE.Object3D, owner: THREE.Mesh): boolean => {
+      let cur: THREE.Object3D | null = hitObj;
+      while (cur) {
+        if (cur === owner) return true;
+        cur = cur.parent;
+      }
+      return false;
+    };
+
+    const isObjectChainVisible = (obj: THREE.Object3D): boolean => {
+      let cur: THREE.Object3D | null = obj;
+      while (cur) {
+        if (!cur.visible) return false;
+        cur = cur.parent;
+      }
+      return true;
+    };
+
+    const resolveFallbackMeshFromHits = (hits: SurfacePickHit[]): THREE.Mesh | null => {
+      const counts = new Map<THREE.Mesh, number>();
+      for (const h of hits) {
+        if (!(h.object instanceof THREE.Mesh)) continue;
+        if (isOwnedByMesh(h.object, currentHeadMesh)) continue;
+        if (!isObjectChainVisible(h.object)) continue;
+        if (
+          !h.object.geometry.getAttribute('position') ||
+          !h.object.geometry.getAttribute('uv')
+        ) {
+          continue;
+        }
+        counts.set(h.object, (counts.get(h.object) ?? 0) + 1);
+      }
+
+      let bestMesh: THREE.Mesh | null = null;
+      let bestCount = 0;
+      for (const [mesh, count] of counts.entries()) {
+        if (count > bestCount) {
+          bestCount = count;
+          bestMesh = mesh;
+        }
+      }
+      return bestMesh;
+    };
 
     const finishOverlayMouthPin = (mouthPin: FacePinPoint, markerPt: { x: number; y: number; z: number }): void => {
       if (!activeFaceRig || !activeRig) return;
@@ -1675,7 +1790,7 @@ function runControlMode(): void {
     const handleOverlayMouthPick: Parameters<AvatarViewer['setRegionPickTarget']>[1] = (result) => {
       if (!activeFaceRig || !activeRig || activePinStep !== 3 || !overlayShellMesh) return;
       overlayShellMesh.updateMatrixWorld(true);
-      headMesh.updateMatrixWorld(true);
+      currentHeadMesh.updateMatrixWorld(true);
 
       if (result.kind === 'click') {
         if (!result.clickHit?.uv) {
@@ -1683,7 +1798,7 @@ function runControlMode(): void {
           return;
         }
         const localPt = overlayShellMesh.worldToLocal(result.clickHit.point.clone());
-        const markerPt = headMesh.worldToLocal(result.clickHit.point.clone());
+        const markerPt = currentHeadMesh.worldToLocal(result.clickHit.point.clone());
         finishOverlayMouthPin(
           {
             point: { x: localPt.x, y: localPt.y, z: localPt.z },
@@ -1722,7 +1837,7 @@ function runControlMode(): void {
         sumX += lp.x;
         sumY += lp.y;
         sumZ += lp.z;
-        const mp = headMesh.worldToLocal(h.point.clone());
+        const mp = currentHeadMesh.worldToLocal(h.point.clone());
         mSumX += mp.x;
         mSumY += mp.y;
         mSumZ += mp.z;
@@ -1746,7 +1861,7 @@ function runControlMode(): void {
     ): FacePinPoint | null => {
       if (boxHits.length === 0) return null;
 
-      headMesh.updateMatrixWorld(true);
+      currentHeadMesh.updateMatrixWorld(true);
       let allMinX = Infinity;
       let allMaxX = -Infinity;
       let allMinY = Infinity;
@@ -1757,7 +1872,7 @@ function runControlMode(): void {
       // Compute full 3D bounds across all hits in headMesh local space so foreground
       // 3D mouth details (e.g. sparkles) do not clip bounds3D behind them.
       for (const h of boxHits) {
-        const lp = headMesh.worldToLocal(h.point.clone());
+        const lp = currentHeadMesh.worldToLocal(h.point.clone());
         if (lp.x < allMinX) allMinX = lp.x;
         if (lp.x > allMaxX) allMaxX = lp.x;
         if (lp.y < allMinY) allMinY = lp.y;
@@ -1771,7 +1886,7 @@ function runControlMode(): void {
         max: { x: allMaxX, y: allMaxY, z: allMaxZ },
       };
 
-      const headHits = boxHits.filter((h) => h.object === headMesh && h.uv !== null);
+      const headHits = boxHits.filter((h) => h.object === currentHeadMesh && h.uv !== null);
       if (headHits.length === 0) {
         return {
           point: {
@@ -1790,7 +1905,7 @@ function runControlMode(): void {
 
       // Cluster UV hits so adjacent UV seams (e.g. painted mouth island vs cheek skin) never explode the box
       const items = headHits.map((h) => {
-        const lp = headMesh.worldToLocal(h.point.clone());
+        const lp = currentHeadMesh.worldToLocal(h.point.clone());
         const wp = h.point.clone().project(camera);
         const sx = viewportRect.left + (wp.x * 0.5 + 0.5) * viewportRect.width;
         const sy = viewportRect.top + (-wp.y * 0.5 + 0.5) * viewportRect.height;
@@ -1913,185 +2028,236 @@ function runControlMode(): void {
       );
     };
 
-    viewer.setRegionPickTarget(
-      headMesh,
-      (result) => {
-        if (!activeFaceRig || !activeRig || activePinStep === 0) return;
-        headMesh.updateMatrixWorld(true);
+    const handleHeadPick = (result: RegionPickResult, allowFallback = true): void => {
+      if (!activeFaceRig || !activeRig || activePinStep === 0) return;
+      currentHeadMesh.updateMatrixWorld(true);
 
-        const markerPoints = () => ({
-          leftEye: collectedPins.leftEye?.point,
-          rightEye: collectedPins.rightEye?.point,
-          mouth: collectedPins.mouth?.point,
-        });
+      const tryRebindFallback = (): boolean => {
+        if (!allowFallback || !activeRig || activePinStep !== 1) return false;
+        const allHits =
+          result.kind === 'click'
+            ? result.clickHit
+              ? [result.clickHit]
+              : []
+            : result.boxHits;
+        const fallbackMesh = resolveFallbackMeshFromHits(allHits);
+        if (!fallbackMesh) return false;
 
-        if (activeFaceRig.getMode() === '3d-islands') {
-          let pickedIds: number[] = [];
-          let markerPt: { x: number; y: number; z: number } | null = null;
+        currentHeadMesh = fallbackMesh;
+        const rebound = attachFaceRigForMesh(
+          fallbackMesh,
+          null,
+          activeUsername,
+          faceRigEnabled
+        );
+        rebound.setPinningPaused(true);
+        if (rebound.getMode() === '2d-canvas') {
+          faceSettingsDetails.open = true;
+        }
+        syncUvPreviewVisibility();
+        rebound.clearPinMarkers();
+        viewer.setRegionPickTarget(
+          getOrderedHeadTargets(),
+          (nextResult) => handleHeadPick(nextResult, true),
+          PIN_STEP_META[activePinStep].color
+        );
+        handleHeadPick(result, false);
+        return true;
+      };
 
-          if (result.kind === 'click' && result.clickHit) {
-            const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
+      const markerPoints = () => ({
+        leftEye: collectedPins.leftEye?.point,
+        rightEye: collectedPins.rightEye?.point,
+        mouth: collectedPins.mouth?.point,
+      });
+
+      if (activeFaceRig.getMode() === '3d-islands') {
+        let pickedIds: number[] = [];
+        let markerPt: { x: number; y: number; z: number } | null = null;
+
+        if (result.kind === 'click' && result.clickHit) {
+          if (isOwnedByMesh(result.clickHit.object, currentHeadMesh)) {
+            const localPt = currentHeadMesh.worldToLocal(result.clickHit.point.clone());
             const localTuple = { x: localPt.x, y: localPt.y, z: localPt.z };
             const id = activeFaceRig.pickIslandFromHit(localTuple, result.clickHit.object);
             if (id !== null) {
               pickedIds = [id];
               markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds) ?? localTuple;
             }
-          } else if (result.kind === 'box' && result.screenBox) {
-            pickedIds = activeFaceRig.pickIslandsInScreenBox(
-              result.screenBox,
-              result.viewportRect,
-              viewer.getCamera()
-            );
-            if (pickedIds.length > 0) {
-              markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds);
-            }
           }
-
-          // Hybrid 2D/mesh + 3D fallback when a drawn mouth box covers more than the 3D island(s)
-          // or contains welded multi-swatch mouth polygons on HeadBase
-          if (activePinStep === 3 && result.kind === 'box' && result.screenBox) {
-            const boxWidth = result.screenBox.maxX - result.screenBox.minX;
-            const islandsWidth = activeFaceRig.getIslandsProjectedWidth(
-              pickedIds,
-              result.viewportRect,
-              viewer.getCamera()
-            );
-            const baseMouthPin = buildClusteredHeadMouthPin(
-              result.boxHits,
-              result.screenBox,
-              result.viewportRect
-            );
-            const hasWeldedMouth = Boolean(
-              baseMouthPin?.bounds3D &&
-                activeFaceRig.hasWeldedHeadMouthInBounds(baseMouthPin.bounds3D)
-            );
-            if (
-              baseMouthPin &&
-              (pickedIds.length === 0 ||
-                (boxWidth > 0 && islandsWidth < boxWidth * 0.55) ||
-                hasWeldedMouth)
-            ) {
-              finish3DBoxMouthFallback(pickedIds, baseMouthPin);
-              return;
-            }
+        } else if (result.kind === 'box' && result.screenBox) {
+          pickedIds = activeFaceRig.pickIslandsInScreenBox(
+            result.screenBox,
+            result.viewportRect,
+            viewer.getCamera()
+          );
+          if (pickedIds.length > 0) {
+            markerPt = activeFaceRig.getIslandsCombinedCenter(pickedIds);
           }
+        }
 
-          if (pickedIds.length === 0 || !markerPt) {
-            setStatus(
-              activePinStep === 3
-                ? 'No exposed 3D mouth piece found here. Try dragging across the mouth or cancel.'
-                : 'No face pieces selected. Drag around or click the eye/mouth.',
-              'error'
-            );
+        // Hybrid 2D/mesh + 3D fallback when a drawn mouth box covers more than the 3D island(s)
+        // or contains welded multi-swatch mouth polygons on HeadBase
+        if (activePinStep === 3 && result.kind === 'box' && result.screenBox) {
+          const boxWidth = result.screenBox.maxX - result.screenBox.minX;
+          const islandsWidth = activeFaceRig.getIslandsProjectedWidth(
+            pickedIds,
+            result.viewportRect,
+            viewer.getCamera()
+          );
+          const baseMouthPin = buildClusteredHeadMouthPin(
+            result.boxHits,
+            result.screenBox,
+            result.viewportRect
+          );
+          const hasWeldedMouth = Boolean(
+            baseMouthPin?.bounds3D &&
+              activeFaceRig.hasWeldedHeadMouthInBounds(baseMouthPin.bounds3D)
+          );
+          if (
+            baseMouthPin &&
+            (pickedIds.length === 0 ||
+              (boxWidth > 0 && islandsWidth < boxWidth * 0.55) ||
+              hasWeldedMouth)
+          ) {
+            finish3DBoxMouthFallback(pickedIds, baseMouthPin);
             return;
           }
-
-          const markerPin: FacePinPoint = {
-            point: markerPt,
-            uv: { u: 0.5, v: 0.5 },
-          };
-
-          if (activePinStep === 1) {
-            collectedIslandIds.leftEye = pickedIds;
-            collectedPins.leftEye = markerPin;
-            activeFaceRig.showPinMarkers(markerPoints());
-            activePinStep = 2;
-            syncPinStepUI();
-          } else if (activePinStep === 2) {
-            collectedIslandIds.rightEye = pickedIds;
-            collectedPins.rightEye = markerPin;
-            activeFaceRig.showPinMarkers(markerPoints());
-            activePinStep = 3;
-            syncPinStepUI();
-            if (overlayShellMesh) {
-              viewer.setRegionPickTarget(
-                overlayShellMesh,
-                handleOverlayMouthPick,
-                PIN_STEP_META[3].color
-              );
-            }
-          } else if (activePinStep === 3) {
-            collectedIslandIds.mouth = pickedIds;
-            collectedPins.mouth = markerPin;
-            activeFaceRig.showPinMarkers(markerPoints());
-            const rigRef = activeFaceRig;
-            const saved = rigRef.setPinnedIslands(
-              collectedIslandIds.leftEye!,
-              collectedIslandIds.rightEye!,
-              collectedIslandIds.mouth
-            );
-            syncFaceModeLabel();
-            updateFaceSourcePill(saved.source);
-            activePinStep = 0;
-            collectedPins = {};
-            collectedIslandIds = {};
-            pinGuide.hidden = true;
-            pinFaceBtn.classList.remove('btn-active');
-            viewer.setRegionPickTarget(null);
-            rigRef.setPinningPaused(false);
-            activeRig.setHeadAccessoriesHidden(false);
-            syncUvPreviewVisibility();
-            pushSyncStateImmediate();
-            window.setTimeout(() => {
-              if (activeFaceRig === rigRef && activePinStep === 0) {
-                rigRef.clearPinMarkers();
-              }
-            }, 500);
-            rigRef.triggerTestBlink();
-            setStatus('Face pieces saved for this username.', 'ok');
-          }
-          return;
         }
 
-        // 2D Canvas Scale mode: exact UV box on drag, flood-fill point on short click
-        if (result.kind === 'click') {
-          if (!result.clickHit?.uv) {
-            setStatus('Clicked point has no UV coordinates.', 'error');
+        if (pickedIds.length === 0 || !markerPt) {
+          const ownedUvHits = result.boxHits.filter(
+            (h) => isOwnedByMesh(h.object, currentHeadMesh) && h.uv !== null
+          );
+          if (ownedUvHits.length === 0 && tryRebindFallback()) {
             return;
           }
-          const localPt = headMesh.worldToLocal(result.clickHit.point.clone());
-          commit2DPinStep({
-            point: { x: localPt.x, y: localPt.y, z: localPt.z },
-            uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
-          });
+          setStatus(
+            activePinStep === 3
+              ? 'No exposed 3D mouth piece found here. Try dragging across the mouth or cancel.'
+              : 'No face pieces selected. Drag around or click the eye/mouth.',
+            'error'
+          );
           return;
         }
 
-        const uvHits = result.boxHits.filter((h) => h.uv !== null);
-        if (uvHits.length === 0) {
-          setStatus('No face surface inside box. Drag across the head.', 'error');
+        const markerPin: FacePinPoint = {
+          point: markerPt,
+          uv: { u: 0.5, v: 0.5 },
+        };
+
+        if (activePinStep === 1) {
+          collectedIslandIds.leftEye = pickedIds;
+          collectedPins.leftEye = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          activePinStep = 2;
+          syncPinStepUI();
+        } else if (activePinStep === 2) {
+          collectedIslandIds.rightEye = pickedIds;
+          collectedPins.rightEye = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          activePinStep = 3;
+          syncPinStepUI();
+          if (overlayShellMesh) {
+            viewer.setRegionPickTarget(
+              overlayShellMesh,
+              handleOverlayMouthPick,
+              PIN_STEP_META[3].color
+            );
+          }
+        } else if (activePinStep === 3) {
+          collectedIslandIds.mouth = pickedIds;
+          collectedPins.mouth = markerPin;
+          activeFaceRig.showPinMarkers(markerPoints());
+          const rigRef = activeFaceRig;
+          const saved = rigRef.setPinnedIslands(
+            collectedIslandIds.leftEye!,
+            collectedIslandIds.rightEye!,
+            collectedIslandIds.mouth
+          );
+          syncFaceModeLabel();
+          updateFaceSourcePill(saved.source);
+          activePinStep = 0;
+          collectedPins = {};
+          collectedIslandIds = {};
+          pinGuide.hidden = true;
+          pinFaceBtn.classList.remove('btn-active');
+          viewer.setRegionPickTarget(null);
+          rigRef.setPinningPaused(false);
+          activeRig.setHeadAccessoriesHidden(false);
+          syncUvPreviewVisibility();
+          pushSyncStateImmediate();
+          window.setTimeout(() => {
+            if (activeFaceRig === rigRef && activePinStep === 0) {
+              rigRef.clearPinMarkers();
+            }
+          }, 500);
+          rigRef.triggerTestBlink();
+          setStatus('Face pieces saved for this username.', 'ok');
+        }
+        return;
+      }
+
+      // 2D Canvas Scale mode: exact UV box on drag, flood-fill point on short click
+      if (result.kind === 'click') {
+        if (
+          !result.clickHit ||
+          !isOwnedByMesh(result.clickHit.object, currentHeadMesh) ||
+          !result.clickHit.uv
+        ) {
+          if (tryRebindFallback()) return;
+          setStatus('Clicked point has no UV coordinates.', 'error');
           return;
         }
-
-        let minU = Infinity;
-        let maxU = -Infinity;
-        let minV = Infinity;
-        let maxV = -Infinity;
-        let sumX = 0;
-        let sumY = 0;
-        let sumZ = 0;
-
-        for (const h of uvHits) {
-          const u = h.uv!.x;
-          const v = h.uv!.y;
-          if (u < minU) minU = u;
-          if (u > maxU) maxU = u;
-          if (v < minV) minV = v;
-          if (v > maxV) maxV = v;
-          const lp = headMesh.worldToLocal(h.point.clone());
-          sumX += lp.x;
-          sumY += lp.y;
-          sumZ += lp.z;
-        }
-
-        const count = uvHits.length;
+        const localPt = currentHeadMesh.worldToLocal(result.clickHit.point.clone());
         commit2DPinStep({
-          point: { x: sumX / count, y: sumY / count, z: sumZ / count },
-          uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
-          uvRect: { minU, maxU, minV, maxV },
+          point: { x: localPt.x, y: localPt.y, z: localPt.z },
+          uv: { u: result.clickHit.uv.x, v: result.clickHit.uv.y },
         });
-      },
+        return;
+      }
+
+      const uvHits = result.boxHits.filter(
+        (h) => isOwnedByMesh(h.object, currentHeadMesh) && h.uv !== null
+      );
+      if (uvHits.length === 0) {
+        if (tryRebindFallback()) return;
+        setStatus('No face surface inside box. Drag across the head.', 'error');
+        return;
+      }
+
+      let minU = Infinity;
+      let maxU = -Infinity;
+      let minV = Infinity;
+      let maxV = -Infinity;
+      let sumX = 0;
+      let sumY = 0;
+      let sumZ = 0;
+
+      for (const h of uvHits) {
+        const u = h.uv!.x;
+        const v = h.uv!.y;
+        if (u < minU) minU = u;
+        if (u > maxU) maxU = u;
+        if (v < minV) minV = v;
+        if (v > maxV) maxV = v;
+        const lp = currentHeadMesh.worldToLocal(h.point.clone());
+        sumX += lp.x;
+        sumY += lp.y;
+        sumZ += lp.z;
+      }
+
+      const count = uvHits.length;
+      commit2DPinStep({
+        point: { x: sumX / count, y: sumY / count, z: sumZ / count },
+        uv: { u: (minU + maxU) * 0.5, v: (minV + maxV) * 0.5 },
+        uvRect: { minU, maxU, minV, maxV },
+      });
+    };
+
+    viewer.setRegionPickTarget(
+      getOrderedHeadTargets(),
+      (result) => handleHeadPick(result, true),
       PIN_STEP_META[1].color
     );
   }
@@ -2394,31 +2560,12 @@ function runControlMode(): void {
 
       const headAnchor = result.rig.getHeadSurfaceAnchor();
       if (headAnchor.headMesh) {
-        const faceRig = new ProceduralFaceRig(
+        attachFaceRigForMesh(
           headAnchor.headMesh,
+          headAnchor.overlayShellMesh,
           result.user.name,
-          (anchors) => updateFaceSourcePill(anchors.source),
-          headAnchor.overlayShellMesh
+          initialFaceEnabled
         );
-        faceRig.setEnabled(initialFaceEnabled);
-        faceRig.setPreviewCanvas(faceUvPreviewCanvas);
-        faceRig.setShowBoxes(showFaceBoxes);
-        const settings = faceRig.getSettings();
-        faceIntensitySlider.value = settings.intensity.toFixed(2);
-        faceIntensityValue.textContent = `${Math.round(settings.intensity * 100)}%`;
-        updateSliderFill(faceIntensitySlider);
-        mouthNarrowSlider.value = settings.restNarrow.toFixed(2);
-        mouthNarrowValue.textContent = `${Math.round(settings.restNarrow * 100)}%`;
-        updateSliderFill(mouthNarrowSlider);
-        blinkMinSlider.value = settings.blinkMinScale.toFixed(2);
-        blinkMinValue.textContent = `${Math.round(settings.blinkMinScale * 100)}%`;
-        updateSliderFill(blinkMinSlider);
-        activeFaceRig = faceRig;
-        syncFaceModeLabel();
-        syncUvPreviewVisibility();
-        const initialAnchors = faceRig.getAnchors();
-        updateFaceSourcePill(initialAnchors ? initialAnchors.source : 'default');
-        faceSection.hidden = false;
       } else {
         faceSection.hidden = true;
       }
@@ -3057,6 +3204,22 @@ function runControlMode(): void {
     updateSliderFill(neckSlider);
     if (!activeRig) return;
     activeRig.setNeckRatio(ratio);
+    const nextAnchor = activeRig.getHeadSurfaceAnchor();
+    if (
+      nextAnchor.headMesh &&
+      nextAnchor.headMesh !== activeFaceRig?.headMesh &&
+      activeUsername
+    ) {
+      if (activePinStep > 0) {
+        cancelPinFace();
+      }
+      attachFaceRigForMesh(
+        nextAnchor.headMesh,
+        nextAnchor.overlayShellMesh,
+        activeUsername,
+        faceRigEnabled
+      );
+    }
     syncRigUI();
     scheduleSaveAvatarProfile(150);
     scheduleSyncState(80);

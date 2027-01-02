@@ -180,7 +180,7 @@ export class AvatarViewer {
     full: { pos: [0, 3.0, 9.2], target: [0, 2.7, 0] },
   };
 
-  private regionPickTarget: THREE.Object3D | null = null;
+  private regionPickTargets: THREE.Object3D[] = [];
   private onRegionPick: ((result: RegionPickResult) => void) | null = null;
   private regionPickColor = '#38bdf8';
   private isDraggingRegion = false;
@@ -371,7 +371,7 @@ export class AvatarViewer {
 
   public setInteractive(enabled: boolean): void {
     this.interactive = enabled;
-    this.controls.enabled = enabled && !this.regionPickTarget;
+    this.controls.enabled = enabled && this.regionPickTargets.length === 0;
   }
 
   public getCameraPose(): CameraPose {
@@ -411,21 +411,26 @@ export class AvatarViewer {
   }
 
   public setRegionPickTarget(
-    target: THREE.Object3D | null,
+    target: THREE.Object3D | THREE.Object3D[] | null,
     onPick?: (result: RegionPickResult) => void,
     color = '#38bdf8'
   ): void {
-    this.regionPickTarget = target;
-    this.onRegionPick = target && onPick ? onPick : null;
+    this.regionPickTargets = Array.isArray(target)
+      ? target.filter((t): t is THREE.Object3D => Boolean(t))
+      : target
+        ? [target]
+        : [];
+    const hasTargets = this.regionPickTargets.length > 0;
+    this.onRegionPick = hasTargets && onPick ? onPick : null;
     this.isDraggingRegion = false;
     this.marqueeEl.hidden = true;
-    if (target) {
+    if (hasTargets) {
       this.controls.enabled = false;
       this.setRegionPickColor(color);
     } else {
       this.controls.enabled = this.interactive;
     }
-    this.renderer.domElement.style.cursor = target ? 'crosshair' : '';
+    this.renderer.domElement.style.cursor = hasTargets ? 'crosshair' : '';
   }
 
   public setFrameCallback(cb: ((dt: number) => void) | null): void {
@@ -740,18 +745,32 @@ export class AvatarViewer {
     this.syncNeckGuideVisibility();
   }
 
+  private isObjectChainVisible(obj: THREE.Object3D): boolean {
+    let cur: THREE.Object3D | null = obj;
+    while (cur) {
+      if (!cur.visible) return false;
+      cur = cur.parent;
+    }
+    return true;
+  }
+
   private raycastRegionAt(
     clientX: number,
     clientY: number,
     rect: DOMRect
   ): SurfacePickHit | null {
-    if (!this.regionPickTarget) return null;
+    if (this.regionPickTargets.length === 0) return null;
     this.pointerNdc.x = ((clientX - rect.left) / rect.width) * 2 - 1;
     this.pointerNdc.y = -((clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    const hits = this.raycaster.intersectObject(this.regionPickTarget, true);
-    for (const hit of hits) {
-      if (hit.object instanceof THREE.Mesh && !hit.object.userData.ignorePinPick) {
+
+    const primaryHits = this.raycaster.intersectObject(this.regionPickTargets[0], true);
+    for (const hit of primaryHits) {
+      if (
+        hit.object instanceof THREE.Mesh &&
+        !hit.object.userData.ignorePinPick &&
+        this.isObjectChainVisible(hit.object)
+      ) {
         return {
           point: hit.point.clone(),
           uv: hit.uv ? hit.uv.clone() : null,
@@ -759,13 +778,34 @@ export class AvatarViewer {
         };
       }
     }
+
+    if (this.regionPickTargets.length > 1) {
+      const fallbackHits = this.raycaster.intersectObjects(
+        this.regionPickTargets.slice(1),
+        true
+      );
+      for (const hit of fallbackHits) {
+        if (
+          hit.object instanceof THREE.Mesh &&
+          !hit.object.userData.ignorePinPick &&
+          this.isObjectChainVisible(hit.object)
+        ) {
+          return {
+            point: hit.point.clone(),
+            uv: hit.uv ? hit.uv.clone() : null,
+            object: hit.object,
+          };
+        }
+      }
+    }
+
     return null;
   }
 
   private handlePointerDown = (event: PointerEvent): void => {
     if (event.button !== 0) return;
     this.pointerDownPos = { x: event.clientX, y: event.clientY };
-    if (this.regionPickTarget && this.onRegionPick) {
+    if (this.regionPickTargets.length > 0 && this.onRegionPick) {
       this.isDraggingRegion = true;
       this.marqueeEl.hidden = true;
       try {
@@ -777,7 +817,7 @@ export class AvatarViewer {
   };
 
   private handlePointerMove = (event: PointerEvent): void => {
-    if (!this.isDraggingRegion || !this.regionPickTarget) return;
+    if (!this.isDraggingRegion || this.regionPickTargets.length === 0) return;
     const dx = event.clientX - this.pointerDownPos.x;
     const dy = event.clientY - this.pointerDownPos.y;
     if (Math.hypot(dx, dy) < 5) {
@@ -815,7 +855,7 @@ export class AvatarViewer {
       } catch {
         // Ignore release errors
       }
-      if (!this.regionPickTarget || !this.onRegionPick) return;
+      if (this.regionPickTargets.length === 0 || !this.onRegionPick) return;
 
       const viewportRect = this.renderer.domElement.getBoundingClientRect();
       const dx = event.clientX - this.pointerDownPos.x;

@@ -100,6 +100,7 @@ export class AvatarRig {
   private readonly parts: IndexedPart[] = [];
   private readonly headPartSet = new Set<IndexedPart>();
   private readonly totalHeight: number;
+  private readonly bodyHeight: number;
 
   private neckRatio: number;
   private currentPoseDeg = { yaw: 0, pitch: 0, roll: 0 };
@@ -169,6 +170,15 @@ export class AvatarRig {
       });
     }
 
+    let maxNonHandleY = 0;
+    for (const p of this.parts) {
+      if (!p.isHandle && p.maxY > maxNonHandleY) {
+        maxNonHandleY = p.maxY;
+      }
+    }
+    this.bodyHeight =
+      maxNonHandleY >= this.totalHeight * 0.35 ? maxNonHandleY : this.totalHeight;
+
     this.parts.sort((a, b) => b.centerY - a.centerY);
     this.rebuildSegmentation();
   }
@@ -178,7 +188,7 @@ export class AvatarRig {
   }
 
   public getNeckY(): number {
-    return this.totalHeight * this.neckRatio;
+    return this.bodyHeight * this.neckRatio;
   }
 
   public getPivotPosition(): THREE.Vector3 {
@@ -191,11 +201,75 @@ export class AvatarRig {
 
   public setHeadAccessoriesHidden(hidden: boolean): void {
     this.headAccessoriesHidden = hidden;
+    const anchor = this.getHeadSurfaceAnchor();
     for (const entry of this.parts) {
       if (entry.isHandle && this.getPartAssignment(entry) === 'head') {
-        entry.mesh.visible = !hidden;
+        const isProtected =
+          entry.mesh === anchor.headMesh || entry.mesh === anchor.overlayShellMesh;
+        entry.mesh.visible = isProtected ? true : !hidden;
       }
     }
+  }
+
+  public getHeadRegionMeshes(): THREE.Mesh[] {
+    const anchor = this.getHeadSurfaceAnchor();
+    const ordered: THREE.Mesh[] = [];
+    const seen = new Set<THREE.Mesh>();
+
+    const pushMesh = (mesh: THREE.Mesh | null | undefined): void => {
+      if (!mesh || seen.has(mesh)) return;
+      seen.add(mesh);
+      ordered.push(mesh);
+    };
+
+    pushMesh(anchor.headMesh);
+    pushMesh(anchor.overlayShellMesh);
+
+    for (const entry of this.parts) {
+      if (this.getPartAssignment(entry) === 'head') {
+        pushMesh(entry.mesh);
+      }
+    }
+
+    const headRegionMinY = this.bodyHeight * 0.65;
+    for (const entry of this.parts) {
+      if (!entry.isHandle && entry.centerY >= headRegionMinY && entry.height >= 0.35) {
+        pushMesh(entry.mesh);
+      }
+    }
+
+    return ordered;
+  }
+
+  private pickBestHandleHead(entries: IndexedPart[], refCenterX: number): IndexedPart | null {
+    const handleEntries = entries.filter((entry) => entry.isHandle);
+    if (handleEntries.length === 0) return null;
+
+    const headSized = handleEntries.filter((entry) => {
+      const straddlesCenter =
+        entry.minX <= refCenterX + 0.08 && entry.maxX >= refCenterX - 0.08;
+      return entry.height >= 0.45 && entry.height <= 2.2 && straddlesCenter;
+    });
+    const pool = headSized.length > 0 ? headSized : handleEntries;
+
+    let best = pool[0];
+    let bestScore = -Infinity;
+    for (const entry of pool) {
+      const dxNorm = Math.abs(entry.centerX - refCenterX) / this.bodyHeight;
+      const heightFit = -Math.abs(entry.height - 1.15);
+      const straddlesCenter =
+        entry.minX <= refCenterX + 0.08 && entry.maxX >= refCenterX - 0.08;
+      const score =
+        heightFit * 0.9 -
+        dxNorm * 3.0 +
+        (straddlesCenter ? 0.5 : 0) +
+        (entry.height >= 0.45 && entry.height <= 2.2 ? 0.6 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = entry;
+      }
+    }
+    return best;
   }
 
   public getHeadSurfaceAnchor(): HeadSurfaceAnchor {
@@ -211,7 +285,31 @@ export class AvatarRig {
       }
     }
 
-    const source = primaryHeadEntries.length > 0 ? primaryHeadEntries : headEntries;
+    let source = primaryHeadEntries.length > 0 ? primaryHeadEntries : headEntries;
+
+    // If Neck Line is pushed so high that no non-handle mesh remains in headEntries,
+    // search all non-handle meshes for a central topmost head mesh before falling back to handles.
+    let fallbackPrimaryHead: IndexedPart | null = null;
+    if (primaryHeadEntries.length === 0) {
+      const headRegionMinY = this.bodyHeight * 0.65;
+      let bestScore = -Infinity;
+      for (const entry of this.parts) {
+        if (entry.isHandle || entry.centerY < headRegionMinY || entry.height < 0.35) {
+          continue;
+        }
+        const dxNorm = Math.abs(entry.centerX) / this.bodyHeight;
+        const yNorm = entry.centerY / this.bodyHeight;
+        const score = yNorm * 1.2 - dxNorm * 3.8;
+        if (score > bestScore) {
+          bestScore = score;
+          fallbackPrimaryHead = entry;
+        }
+      }
+      if (fallbackPrimaryHead) {
+        source = [fallbackPrimaryHead];
+      }
+    }
+
     if (source.length === 0) {
       const neckY = this.getNeckY();
       return {
@@ -249,6 +347,28 @@ export class AvatarRig {
       if (entry.height > bestHeight) {
         bestHeight = entry.height;
         bestMesh = entry.mesh;
+      }
+    }
+
+    // Handleless / Headless placeholder head (tiny non-handle mesh) paired with a head-sized UGC handle,
+    // or handle-only head selection when no non-handle head mesh exists.
+    if (primaryHeadEntries.length === 0 && !fallbackPrimaryHead) {
+      const handleHead = this.pickBestHandleHead(headEntries, center.x);
+      if (handleHead) {
+        bestMesh = handleHead.mesh;
+        bestHeight = handleHead.height;
+      }
+    } else if (bestHeight < 0.35 && headEntries.length > 0) {
+      const handleHead = this.pickBestHandleHead(headEntries, center.x);
+      if (
+        handleHead &&
+        handleHead.height >= 0.45 &&
+        handleHead.height <= 2.2 &&
+        handleHead.minX <= center.x + 0.08 &&
+        handleHead.maxX >= center.x - 0.08
+      ) {
+        bestMesh = handleHead.mesh;
+        bestHeight = handleHead.height;
       }
     }
 
@@ -1475,10 +1595,16 @@ export class AvatarRig {
     this.rightArmPivot.rotation.set(0, 0, 0, 'XYZ');
     this.headPivot.position.set(pivotX, neckY, pivotZ);
 
+    const headAnchorForVisibility = this.getHeadSurfaceAnchor();
     for (const entry of headEntries) {
       this.headPivot.add(entry.mesh);
       entry.mesh.position.set(-pivotX, -neckY, -pivotZ);
-      entry.mesh.visible = !(this.headAccessoriesHidden && entry.isHandle);
+      const isProtected =
+        entry.mesh === headAnchorForVisibility.headMesh ||
+        entry.mesh === headAnchorForVisibility.overlayShellMesh;
+      entry.mesh.visible = isProtected
+        ? true
+        : !(this.headAccessoriesHidden && entry.isHandle);
     }
 
     this.restoreLayeredSuitDeformers();
